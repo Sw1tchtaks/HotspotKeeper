@@ -696,12 +696,15 @@ final class SettingsWindowController: NSWindowController {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    // --- хелперы построения (HIG: подписи справа, секции-боксы) ---
+    // --- хелперы построения (HIG: заголовки секций, выровненные подписи) ---
+    private let kStackWidth: CGFloat = 520   // ширина колонки контента (окно 560 − отступы 40)
+    private let kLabelWidth: CGFloat = 170
+
     private func makeLabel(_ t: String) -> NSTextField {
         let l = NSTextField(labelWithString: t)
         l.font = .systemFont(ofSize: 13)
         l.alignment = .right
-        l.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        l.widthAnchor.constraint(equalToConstant: kLabelWidth).isActive = true
         return l
     }
     private func formRow(_ text: String, _ control: NSView) -> NSView {
@@ -713,27 +716,37 @@ final class SettingsWindowController: NSWindowController {
     }
     private func numberRow(_ title: String, _ stepper: NSStepper, _ valueLabel: NSTextField) -> NSView {
         valueLabel.alignment = .right
-        valueLabel.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        valueLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
         let box = NSStackView(views: [valueLabel, stepper])
         box.spacing = 6; box.alignment = .centerY
         return formRow(title, box)
     }
-    private func hint(_ t: String) -> NSTextField {
+    private func sectionHeader(_ t: String) -> NSView {
+        let l = NSTextField(labelWithString: t.uppercased())
+        l.font = .systemFont(ofSize: 11, weight: .semibold)
+        l.textColor = .secondaryLabelColor
+        return l
+    }
+    private func hintRow(_ t: String, _ inset: CGFloat = 180) -> NSView {
         let l = NSTextField(wrappingLabelWithString: t)
         l.font = .systemFont(ofSize: 11)
         l.textColor = .secondaryLabelColor
-        l.preferredMaxLayoutWidth = 400
-        return l
-    }
-    private func indented(_ v: NSView, _ inset: CGFloat = 170) -> NSView {
+        l.preferredMaxLayoutWidth = kStackWidth - inset
         let pad = NSView()
         pad.widthAnchor.constraint(equalToConstant: inset).isActive = true
-        pad.setContentHuggingPriority(.required, for: .horizontal)
-        let row = NSStackView(views: [pad, v])
+        let row = NSStackView(views: [pad, l])
         row.orientation = .horizontal
         row.alignment = .top
         row.spacing = 0
         return row
+    }
+    private func section(_ title: String, _ rows: [NSView]) -> NSView {
+        let v = NSStackView(views: [sectionHeader(title)] + rows)
+        v.orientation = .vertical
+        v.alignment = .leading
+        v.spacing = 7
+        if let hdr = v.arrangedSubviews.first { v.setCustomSpacing(10, after: hdr) }
+        return v
     }
 
     private var deadSecLabel: NSTextField!
@@ -744,46 +757,14 @@ final class SettingsWindowController: NSWindowController {
     private func buildUI() {
         guard let win = window else { return }
 
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        func addSection(_ title: String, _ rows: [NSView]) {
-            let box = NSBox()
-            box.title = title
-            box.titlePosition = .atTop
-            box.contentViewMargins = NSSize(width: 14, height: 10)
-            let inner = NSStackView(views: rows)
-            inner.orientation = .vertical
-            inner.alignment = .leading
-            inner.spacing = 8
-            inner.translatesAutoresizingMaskIntoConstraints = false
-            box.contentView = inner
-            stack.addArrangedSubview(box)
-            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-
-        // Батарея
         let battBtn = NSButton(title: "🔋 Влияние на батарею…", target: self, action: #selector(showBatteryInfo))
         battBtn.bezelStyle = .rounded
-        addSection("Батарея", [
-            hint("Главный расход — сам хотспот (iPhone ≈ 8–20% в час; это оценки пользователей, не данные Apple). Под каждой настройкой ниже видно, что она добавляет."),
-            battBtn,
-        ])
 
-        // Телефон
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
         targetField.target = self; targetField.action = #selector(targetChanged(_:))
         targetField.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        addSection("Телефон", [
-            formRow("Имя iPhone:", targetField),
-            indented(hint("Как в списке Bluetooth / имя устройства.")),
-        ])
 
-        // Когда переподключаться
         modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         modePopup.addItems(withTitles: [
             "Только если нет другой сети",
@@ -800,26 +781,12 @@ final class SettingsWindowController: NSWindowController {
         deadSecLabel = NSTextField(labelWithString: "\(S.deadInternetSeconds) с")
         deadSecRow = numberRow("Ждать без интернета:", deadSecStepper, deadSecLabel)
 
-        addSection("Когда переподключаться", [
-            formRow("Режим:", modePopup),
-            indented(hint("Мягко: не трогаем, пока есть любая рабочая сеть (домашний Wi-Fi важнее). Агрессивно: держим телефон даже поверх рабочей сети.")),
-            indented(hint("🔋 Мягко — меньше всего расхода; агрессивно — больше всего.")),
-            deadSecRow,
-        ])
-
-        // Удержание связи
         keepAliveCheck = NSButton(checkboxWithTitle: "Пинговать телефон (keep-alive)", target: self, action: #selector(keepAliveChanged(_:)))
         keepAliveCheck.state = S.keepAlive ? .on : .off
         tickStepper = NSStepper(); tickStepper.minValue = 1; tickStepper.maxValue = 30; tickStepper.integerValue = S.tickSeconds
         tickStepper.target = self; tickStepper.action = #selector(tickChanged(_:))
         tickLabel = NSTextField(labelWithString: "\(S.tickSeconds) с")
-        addSection("Удержание связи", [
-            keepAliveCheck,
-            indented(hint("🔋 iPhone садится чуть быстрее (раздача не засыпает), зато надёжнее против обрывов по простою."), 20),
-            numberRow("Проверять каждые:", tickStepper, tickLabel),
-        ])
 
-        // Переподключение
         wakeTimeoutStepper = NSStepper(); wakeTimeoutStepper.minValue = 5; wakeTimeoutStepper.maxValue = 60; wakeTimeoutStepper.increment = 5
         wakeTimeoutStepper.integerValue = S.wakeTimeout
         wakeTimeoutStepper.target = self; wakeTimeoutStepper.action = #selector(wakeTimeoutChanged(_:))
@@ -829,50 +796,60 @@ final class SettingsWindowController: NSWindowController {
         wakeAttemptsLabel = NSTextField(labelWithString: "\(S.wakeAttempts)")
         persistentCheck = NSButton(checkboxWithTitle: "Искать телефон в фоне постоянно (ловит быстрее)", target: self, action: #selector(persistentChanged(_:)))
         persistentCheck.state = S.persistentScan ? .on : .off
-        addSection("Переподключение", [
-            numberRow("Ждать ответ телефона:", wakeTimeoutStepper, wakeTimeoutLabel),
-            numberRow("Попыток пробуждения:", wakeAttemptsStepper, wakeAttemptsLabel),
-            persistentCheck,
-            indented(hint("🔋 Постоянный Bluetooth-скан — небольшой, но постоянный расход на Mac. Выкл — экономнее (ищем только при обрыве)."), 20),
-        ])
 
-        // Прочее
         notifyCheck = NSButton(checkboxWithTitle: "Показывать уведомления о переподключении", target: self, action: #selector(notifyChanged(_:)))
         notifyCheck.state = S.notify ? .on : .off
         loginCheck = NSButton(checkboxWithTitle: "Запускать при входе в систему", target: self, action: #selector(loginChanged(_:)))
         loginCheck.state = isLoginEnabled() ? .on : .off
-        addSection("Прочее", [notifyCheck, loginCheck])
 
-        // прокручиваемая обёртка (на случай невысокого экрана)
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        let doc = FlippedView()
-        doc.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(stack)
-        scroll.documentView = doc
-
-        let container = NSView()
-        container.addSubview(scroll)
-        win.contentView = container
-
-        let clip = scroll.contentView
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: container.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            doc.topAnchor.constraint(equalTo: clip.topAnchor),
-            doc.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-            doc.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
-            doc.widthAnchor.constraint(equalTo: clip.widthAnchor),
-            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -20),
-            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -18),
+        let stack = NSStackView(views: [
+            section("Батарея", [
+                hintRow("Главный расход — сам хотспот (iPhone ≈ 8–20% в час; оценки пользователей, не данные Apple). Ниже видно, что добавляет каждая настройка.", 0),
+                battBtn,
+            ]),
+            section("Телефон", [
+                formRow("Имя iPhone:", targetField),
+                hintRow("Как в списке Bluetooth / имя устройства."),
+            ]),
+            section("Когда переподключаться", [
+                formRow("Режим:", modePopup),
+                hintRow("Мягко: не трогаем, пока есть любая рабочая сеть (домашний Wi-Fi важнее). Агрессивно: держим телефон даже поверх рабочей сети."),
+                hintRow("🔋 Мягко — меньше всего расхода; агрессивно — больше всего."),
+                deadSecRow,
+            ]),
+            section("Удержание связи", [
+                keepAliveCheck,
+                hintRow("🔋 iPhone садится чуть быстрее (раздача не засыпает), зато надёжнее против обрывов по простою.", 22),
+                numberRow("Проверять каждые:", tickStepper, tickLabel),
+            ]),
+            section("Переподключение", [
+                numberRow("Ждать ответ телефона:", wakeTimeoutStepper, wakeTimeoutLabel),
+                numberRow("Попыток пробуждения:", wakeAttemptsStepper, wakeAttemptsLabel),
+                persistentCheck,
+                hintRow("🔋 Постоянный Bluetooth-скан — небольшой, но постоянный расход на Mac. Выкл — экономнее (ищем только при обрыве).", 22),
+            ]),
+            section("Прочее", [notifyCheck, loginCheck]),
         ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 18
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18),
+        ])
+        win.contentView = content
+        win.setContentSize(NSSize(width: 560, height: 640))
+        content.layoutSubtreeIfNeeded()
+        let h = content.fittingSize.height
+        win.setContentSize(NSSize(width: 560, height: h))
+        win.center()
+        if CommandLine.arguments.contains("--open-settings") { fputs("HK_FIT_HEIGHT=\(Int(h))\n", stderr) }
         updateDeadSecEnabled()
     }
 
