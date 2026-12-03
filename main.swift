@@ -103,6 +103,57 @@ func log(_ msg: String) {
     }
 }
 
+let batteryInfoText = """
+Расход батареи — честно, по фактам.
+
+ГЛАВНОЕ: сам факт раздачи
+Когда Mac сидит на хотспоте, iPhone работает одновременно сотовым модемом и \
+Wi-Fi-роутером — это и есть основной расход. По оценкам пользователей (НЕ \
+официальные данные Apple) это примерно 8–20% заряда iPhone в час: зависит от \
+модели, объёма трафика и силы сотового сигнала (слабый сигнал = больше). Столько \
+же тратит и обычное ручное подключение — от этой программы не зависит.
+
+ЧТО В НАСТРОЙКАХ НА ЧТО ВЛИЯЕТ
+
+• Режим переключения
+   – Мягко (только если нет другой сети): минимум расхода — телефон в деле, только \
+когда других сетей нет.
+   – Если у Wi-Fi пропал интернет: промежуточный.
+   – Агрессивно (всегда держать телефон): максимум — Mac остаётся на сотовом \
+хотспоте даже при доступном Wi-Fi, то есть iPhone дольше в режиме раздачи, плюс \
+чаще попытки переподключения.
+
+• Keep-alive (пинг телефона)
+   Держит соединение активным, чтобы iPhone не усыплял раздачу по простою: связь \
+надёжнее, но телефон садится чуть быстрее. Без него простаивающий хотспот тратит \
+меньше (но выше шанс обрыва по простою). На батарею Mac — пренебрежимо.
+
+• Искать телефон в фоне постоянно
+   Постоянное Bluetooth-сканирование — по исследованиям одна из самых «дорогих» \
+радиоопераций (≈40–200 мВт у телефонов/носимых). Для Mac с его аккумулятором это \
+небольшой, но постоянный расход; на iPhone — незначительный. Экономнее держать \
+ВЫКЛ: тогда Bluetooth включается только в момент переподключения. Включай, если \
+важна мгновенная реакция на обрыв.
+
+• Как часто проверять связь
+   Короткий интервал — чуть чаще просыпается проверка/пинг. Для Mac это копейки; \
+заметнее лишь то, как часто при этом идёт keep-alive-пинг.
+
+• Таймаут и число попыток пробуждения
+   Работают только в момент обрыва — несколько коротких Bluetooth-запросов. На \
+общий расход влияют пренебрежимо.
+
+• Уведомления, автозапуск — на батарею практически не влияют.
+
+КОРОТКО
+Дешевле всего: мягкий режим + фоновый поиск выключен (keep-alive по желанию).
+Дороже всего: агрессивный режим + постоянный фоновый поиск.
+
+Источники: оценки разряда iPhone — отчёты пользователей (Apple Community, \
+MacRumors, travel-гайды), не Apple; стоимость Bluetooth-сканирования — \
+рецензируемые исследования энергопотребления BLE.
+"""
+
 func notifyUser(_ text: String) {
     guard S.notify else { return }
     let safe = text.replacingOccurrences(of: "\"", with: "'")
@@ -677,6 +728,13 @@ final class SettingsWindowController: NSWindowController {
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
+        // Батарея (ссылка на подробности)
+        let battBtn = NSButton(title: "🔋 Влияние на батарею…", target: self, action: #selector(showBatteryInfo))
+        battBtn.bezelStyle = .rounded
+        stack.addArrangedSubview(battBtn)
+        stack.addArrangedSubview(hint("Главный расход — сам хотспот (iPhone ≈ 8–20%/час, оценки пользователей, не Apple). Ниже видно, что добавляет каждая настройка."))
+        stack.addArrangedSubview(spacer())
+
         // Телефон
         stack.addArrangedSubview(header("Телефон"))
         let targetField = NSTextField(string: S.targetDevice)
@@ -699,6 +757,7 @@ final class SettingsWindowController: NSWindowController {
         modePopup.target = self; modePopup.action = #selector(modeChanged(_:))
         stack.addArrangedSubview(labeled("Режим", modePopup))
         stack.addArrangedSubview(hint("Мягко: не трогаем, пока есть любая рабочая сеть (домашний Wi-Fi важнее). Агрессивно: держим телефон даже поверх рабочей сети."))
+        stack.addArrangedSubview(hint("🔋 Батарея: мягко — меньше всего; агрессивно — больше всего (iPhone дольше раздаёт)."))
 
         deadSecStepper = NSStepper()
         deadSecStepper.minValue = 5; deadSecStepper.maxValue = 300; deadSecStepper.increment = 5
@@ -715,6 +774,7 @@ final class SettingsWindowController: NSWindowController {
         keepAliveCheck = NSButton(checkboxWithTitle: "Пинговать телефон (keep-alive), чтобы реже усыплял раздачу", target: self, action: #selector(keepAliveChanged(_:)))
         keepAliveCheck.state = S.keepAlive ? .on : .off
         stack.addArrangedSubview(keepAliveCheck)
+        stack.addArrangedSubview(hint("🔋 Батарея: iPhone садится чуть быстрее (раздача не засыпает). Надёжнее против обрывов по простою."))
         tickStepper = NSStepper(); tickStepper.minValue = 1; tickStepper.maxValue = 30; tickStepper.integerValue = S.tickSeconds
         tickStepper.target = self; tickStepper.action = #selector(tickChanged(_:))
         tickLabel = NSTextField(labelWithString: "\(S.tickSeconds) с")
@@ -740,6 +800,7 @@ final class SettingsWindowController: NSWindowController {
         persistentCheck = NSButton(checkboxWithTitle: "Искать телефон в фоне постоянно (ловит быстрее)", target: self, action: #selector(persistentChanged(_:)))
         persistentCheck.state = S.persistentScan ? .on : .off
         stack.addArrangedSubview(persistentCheck)
+        stack.addArrangedSubview(hint("🔋 Батарея: постоянный Bluetooth-скан — небольшой, но постоянный расход на Mac. Выкл — экономнее (ищем только при обрыве)."))
 
         stack.addArrangedSubview(spacer())
         // Прочее
@@ -785,6 +846,32 @@ final class SettingsWindowController: NSWindowController {
         let on = (S.mode == .deadInternet)
         deadSecStepper.isEnabled = on
         deadSecLabel.textColor = on ? .labelColor : .secondaryLabelColor
+    }
+
+    @objc private func showBatteryInfo() {
+        let alert = NSAlert()
+        alert.messageText = "Влияние на батарею"
+        let w: CGFloat = 430, h: CGFloat = 380
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.font = NSFont.systemFont(ofSize: 11)
+        tv.textContainerInset = NSSize(width: 8, height: 8)
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.containerSize = NSSize(width: w, height: CGFloat.greatestFiniteMagnitude)
+        tv.string = batteryInfoText
+        scroll.documentView = tv
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "ОК")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     // --- действия ---
