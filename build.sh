@@ -10,7 +10,7 @@ set -euo pipefail
 PROJ="$HOME/FilesMac/WorkVibecode/Project/HotspotKeeper"
 RES="$HOME/FilesMac/WorkVibecode/Result/HotspotKeeper"
 APP="$RES/HotspotKeeper.app"
-INSTALL="$HOME/Applications/HotspotKeeper.app"
+INSTALL="/Applications/HotspotKeeper.app"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
@@ -38,9 +38,10 @@ assemble() {   # $1 = путь к .app
 echo "→ Собираю .app в Result"
 assemble "$APP"
 
-echo "→ Устанавливаю в ~/Applications"
-mkdir -p "$HOME/Applications"
+echo "→ Устанавливаю в /Applications"
 assemble "$INSTALL"
+# убрать старую копию из ~/Applications, если осталась
+rm -rf "$HOME/Applications/HotspotKeeper.app"
 
 echo "✓ Готово:"
 echo "   продукт:   $APP"
