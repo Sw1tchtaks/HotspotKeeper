@@ -1,32 +1,21 @@
-// HotspotKeeper — menu bar утилита, которая держит подключение Mac к Личному
-// хотспоту iPhone и при обрыве сама переподключает.
+// HotspotKeeper — menu bar приложение: держит подключение Mac к Личному хотспоту
+// iPhone и при обрыве само переподключает (через системный Instant Hotspot API).
 //
-// Принцип: приложение НЕ подключается само, пока ты хоть раз сам не подключишься
-// к хотспоту. Как только Mac оказывается в подсети хотспота (172.20.10.x) — страж
-// «взводится» и дальше:
-//   1) keep-alive: ping на шлюз 172.20.10.1, чтобы iPhone не усыплял раздачу;
-//   2) авто-переподключение при обрыве — через системный механизм Instant Hotspot:
-//      по Bluetooth будит iPhone (класс SFRemoteHotspotSession из приватного
-//      Sharing.framework — тот самый, что и меню Wi-Fi), получает живые SSID+пароль
-//      и подключается обычным networksetup.
-//
-// Переподключается ТОЛЬКО когда другой рабочей сети нет. Если Mac ушёл на знакомую
-// Wi-Fi (например, домашнюю) — страж уходит в паузу и не мешает.
+// Переподключение: по Bluetooth будим iPhone (SFRemoteHotspotSession из приватного
+// Sharing.framework), получаем живые SSID+пароль и подключаемся networksetup.
+// Приватный API изолирован в HotspotBridge (Objective-C).
 //
 // Геолокация НЕ используется: факт «мы на хотспоте» определяется по подсети.
 
 import AppKit
 import Foundation
 
-// MARK: - Конфигурация
+// MARK: - Константы по умолчанию
 
-let kTargetSSID = "ShiniruPhone"        // имя сети хотспота (для join/детекта)
-let kTargetDevice = "ShiniruPhone"      // имя iPhone для пробуждения по Bluetooth
 let kHotspotPrefix = "172.20.10."       // подсеть Личного хотспота iPhone
 let kGateway = "172.20.10.1"            // шлюз хотспота
-let kTickSeconds: Int = 3               // период опроса/keep-alive
-let kWakeTimeout: TimeInterval = 25     // ожидание отклика телефона по Bluetooth (с ретраями)
 let kBundleID = "com.shiniru.hotspotkeeper"
+let kDefaultDevice = "ShiniruPhone"
 
 let logURL: URL = {
     let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -34,6 +23,48 @@ let logURL: URL = {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir.appendingPathComponent("keeper.log")
 }()
+
+// MARK: - Настройки (UserDefaults)
+
+enum SwitchMode: Int {
+    case onlyNoNetwork = 0   // переключаться только если нет другой рабочей сети
+    case deadInternet  = 1   // ещё и если у текущей Wi-Fi нет интернета
+    case aggressive    = 2   // всегда держать телефон (даже поверх рабочей сети)
+}
+
+enum S {
+    static let d = UserDefaults.standard
+    static func registerDefaults() {
+        d.register(defaults: [
+            "enabled": true,
+            "targetDevice": kDefaultDevice,
+            "mode": SwitchMode.onlyNoNetwork.rawValue,
+            "deadInternetSeconds": 30,
+            "keepAlive": true,
+            "tickSeconds": 3,
+            "wakeTimeout": 25,
+            "wakeAttempts": 3,
+            "persistentScan": false,
+            "notify": true,
+        ])
+    }
+    static var enabled: Bool { get { d.bool(forKey: "enabled") } set { d.set(newValue, forKey: "enabled") } }
+    static var targetDevice: String {
+        get { (d.string(forKey: "targetDevice") ?? kDefaultDevice).trimmingCharacters(in: .whitespaces) }
+        set { d.set(newValue, forKey: "targetDevice") }
+    }
+    static var mode: SwitchMode {
+        get { SwitchMode(rawValue: d.integer(forKey: "mode")) ?? .onlyNoNetwork }
+        set { d.set(newValue.rawValue, forKey: "mode") }
+    }
+    static var deadInternetSeconds: Int { get { max(5, d.integer(forKey: "deadInternetSeconds")) } set { d.set(newValue, forKey: "deadInternetSeconds") } }
+    static var keepAlive: Bool { get { d.bool(forKey: "keepAlive") } set { d.set(newValue, forKey: "keepAlive") } }
+    static var tickSeconds: Int { get { min(30, max(1, d.integer(forKey: "tickSeconds"))) } set { d.set(newValue, forKey: "tickSeconds") } }
+    static var wakeTimeout: Int { get { min(60, max(5, d.integer(forKey: "wakeTimeout"))) } set { d.set(newValue, forKey: "wakeTimeout") } }
+    static var wakeAttempts: Int { get { min(5, max(1, d.integer(forKey: "wakeAttempts"))) } set { d.set(newValue, forKey: "wakeAttempts") } }
+    static var persistentScan: Bool { get { d.bool(forKey: "persistentScan") } set { d.set(newValue, forKey: "persistentScan") } }
+    static var notify: Bool { get { d.bool(forKey: "notify") } set { d.set(newValue, forKey: "notify") } }
+}
 
 // MARK: - Утилиты запуска процессов
 
@@ -72,6 +103,12 @@ func log(_ msg: String) {
     }
 }
 
+func notifyUser(_ text: String) {
+    guard S.notify else { return }
+    let safe = text.replacingOccurrences(of: "\"", with: "'")
+    shell("/usr/bin/osascript", ["-e", "display notification \"\(safe)\" with title \"HotspotKeeper\""], timeout: 4)
+}
+
 // MARK: - Сетевые проверки
 
 func wifiInterface() -> String {
@@ -91,12 +128,20 @@ func currentIP(_ iface: String) -> String? {
     return (r.status == 0 && !r.out.isEmpty) ? r.out : nil
 }
 
-func pingGateway() -> Bool {
-    let r = shell("/sbin/ping", ["-c", "1", "-W", "1500", kGateway], timeout: 3)
-    return r.status == 0
+func wifiPowerOn(_ iface: String) -> Bool {
+    let r = shell("/usr/sbin/networksetup", ["-getairportpower", iface], timeout: 3)
+    return r.out.lowercased().contains(": on")
 }
 
-// Подключение к Wi-Fi сети обычным networksetup (с живым паролем от телефона).
+func pingGateway() -> Bool {
+    shell("/sbin/ping", ["-c", "1", "-W", "1500", kGateway], timeout: 3).status == 0
+}
+
+func hasInternet() -> Bool {
+    let r = shell("/usr/bin/curl", ["-s", "-m", "3", "http://captive.apple.com/hotspot-detect.html"], timeout: 5)
+    return r.out.contains("Success")
+}
+
 @discardableResult
 func joinWiFi(_ iface: String, ssid: String, password: String?) -> Bool {
     guard !ssid.isEmpty else { return false }
@@ -140,8 +185,9 @@ func setLoginEnabled(_ on: Bool) {
                                                  withIntermediateDirectories: true)
         try? plist.data(using: .utf8)?.write(to: loginPlistURL)
         let uid = String(getuid())
+        shell("/bin/launchctl", ["bootout", "gui/\(uid)/\(kBundleID)"], timeout: 5)
         shell("/bin/launchctl", ["bootstrap", "gui/\(uid)", loginPlistURL.path], timeout: 5)
-        log("автозапуск включён")
+        log("автозапуск включён (\(exe))")
     } else {
         let uid = String(getuid())
         shell("/bin/launchctl", ["bootout", "gui/\(uid)/\(kBundleID)"], timeout: 5)
@@ -150,14 +196,10 @@ func setLoginEnabled(_ on: Bool) {
     }
 }
 
-// MARK: - Состояние стража
+// MARK: - Состояние
 
 enum KeeperState {
-    case waiting        // ждём, пока пользователь сам подключится к хотспоту
-    case active         // на хотспоте, держим соединение
-    case reconnecting   // идёт пробуждение/переподключение
-    case paused         // Mac на другой сети — не мешаем
-    case stopped        // выключен пользователем
+    case waiting, active, reconnecting, paused, stopped
 }
 
 // MARK: - AppDelegate
@@ -171,13 +213,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var state: KeeperState = .waiting
     private var lastDetail = ""
 
-    private var armed = false                  // взвелись ли (был ручной коннект)
-    private var bridge: HotspotBridge?         // держим мост живым на время операции
+    private var armed = false
+    private var wakeBridge: HotspotBridge?
+    private var monitorBridge: HotspotBridge?
+    private var phoneNearby = false
     private var reconnectStartedAt: Date?
     private var lastReconnectAttempt: Date?
     private var reconnectFails = 0
+    private var deadInternetSince: Date?
+
+    private var settingsWC: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        S.registerDefaults()
         NSApp.setActivationPolicy(.accessory)
 
         let bid = Bundle.main.bundleIdentifier ?? kBundleID
@@ -190,22 +238,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         iface = wifiInterface()
+        state = S.enabled ? .waiting : .stopped
         let api = HotspotBridge.apiAvailable() ? "есть" : "НЕТ"
-        log("HotspotKeeper запущен (интерфейс \(iface), цель \(kTargetSSID), SFRemoteHotspotSession: \(api))")
+        log("HotspotKeeper 3.0 запущен (интерфейс \(iface), цель \(S.targetDevice), API: \(api))")
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageLeading
         refreshUI(state: state, detail: "запуск…")
 
+        applyMonitoring()
         startTimer()
     }
 
+    // MARK: Таймер
     private func startTimer() {
+        timer?.cancel()
         let t = DispatchSource.makeTimerSource(queue: worker)
-        t.schedule(deadline: .now() + 1, repeating: .seconds(kTickSeconds))
+        t.schedule(deadline: .now() + 1, repeating: .seconds(S.tickSeconds))
         t.setEventHandler { [weak self] in self?.tick() }
         t.resume()
         timer = t
+    }
+
+    // вызывается из окна настроек при изменении
+    func settingsChanged() {
+        startTimer()          // период мог измениться
+        applyMonitoring()     // фоновый скан мог включиться/выключиться
+        if S.enabled, state == .stopped { worker.async { self.state = .waiting } }
+        if !S.enabled { worker.async { self.state = .stopped } }
+        refreshUI(state: state, detail: lastDetail)
+    }
+
+    private func applyMonitoring() {
+        if S.persistentScan && S.enabled {
+            if monitorBridge == nil && HotspotBridge.apiAvailable() {
+                let b = HotspotBridge()
+                monitorBridge = b
+                b.startMonitoring(S.targetDevice) { [weak self] present, _ in
+                    self?.phoneNearby = present
+                }
+                log("фоновый поиск телефона включён")
+            }
+        } else {
+            if let b = monitorBridge {
+                b.stopMonitoring()
+                monitorBridge = nil
+                phoneNearby = false
+                log("фоновый поиск телефона выключен")
+            }
+        }
     }
 
     private func reconnectCooldown() -> TimeInterval {
@@ -224,95 +305,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { [weak self] in self?.refreshUI(state: s, detail: detail) }
     }
 
-    // MARK: Основной цикл (worker-очередь, можно блокировать)
+    // MARK: Основной цикл
     private func tick() {
-        if state == .stopped { return }
+        if !S.enabled { if state != .stopped { state = .stopped; pushUI("выключен") }; return }
+        if state == .stopped { state = .waiting }
 
-        // сторож зависшего переподключения
         if state == .reconnecting {
-            if let s = reconnectStartedAt, Date().timeIntervalSince(s) > 45 {
+            if let s = reconnectStartedAt, Date().timeIntervalSince(s) > 50 {
                 log("переподключение зависло — сброс")
                 reconnectStartedAt = nil
-                bridge = nil
                 state = .waiting
-            } else {
-                return
-            }
+            } else { return }
         }
 
         let ip = currentIP(iface)
         let hot = ip?.hasPrefix(kHotspotPrefix) ?? false
         let hasOtherNet = (ip != nil) && !hot
+        let mode = S.mode
         var detail = ""
 
-        switch state {
-        case .stopped, .reconnecting:
-            return
-        case .waiting:
-            if hot {
-                state = .active; armed = true; reconnectFails = 0
-                log("на хотспоте — страж взведён")
-                detail = "держу \(kTargetSSID)"
-            } else {
-                detail = "ожидание"
-            }
-        case .paused:
-            if hot {
-                state = .active; armed = true; reconnectFails = 0
-                log("снова на хотспоте — страж взведён")
-                detail = "держу \(kTargetSSID)"
-            } else {
-                detail = "пауза"
-            }
-        case .active:
-            if hot {
-                _ = pingGateway()      // keep-alive против усыпления раздачи
-                reconnectFails = 0
-                detail = "держу \(kTargetSSID)"
-            } else if hasOtherNet {
-                state = .paused
-                log("Mac на другой сети (\(ip ?? "?")) — пауза")
-                detail = "пауза"
-            } else {
-                // потеряли хотспот и другой рабочей сети нет
-                if armed {
-                    let cooldown = reconnectCooldown()
-                    if let last = lastReconnectAttempt, Date().timeIntervalSince(last) < cooldown {
-                        detail = "жду повтора…"
-                    } else {
-                        startReconnect(force: false, reason: "связь с \(kTargetSSID) потеряна")
-                        return
-                    }
-                } else {
-                    state = .waiting
-                    detail = "ожидание"
-                }
-            }
+        if hot {
+            // мы на хотспоте
+            if state != .active { log("на хотспоте — страж взведён") }
+            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil
+            if S.keepAlive { _ = pingGateway() }
+            detail = "держу \(S.targetDevice)"
+            pushUI(detail); return
         }
 
-        pushUI(detail)
+        // мы НЕ на хотспоте
+        guard armed else {
+            state = .waiting
+            pushUI("ожидание — подключись к \(S.targetDevice)")
+            return
+        }
+
+        var shouldReconnect = false
+        switch mode {
+        case .aggressive:
+            shouldReconnect = true
+        case .onlyNoNetwork:
+            if hasOtherNet { state = .paused; detail = "пауза (на другой сети)" }
+            else { shouldReconnect = true }
+        case .deadInternet:
+            if hasOtherNet {
+                if hasInternet() {
+                    deadInternetSince = nil
+                    state = .paused; detail = "пауза (есть интернет)"
+                } else {
+                    if deadInternetSince == nil { deadInternetSince = Date() }
+                    let dead = Date().timeIntervalSince(deadInternetSince ?? Date())
+                    if dead >= Double(S.deadInternetSeconds) { shouldReconnect = true }
+                    else { detail = "сеть без интернета (\(Int(dead))с)…" }
+                }
+            } else { shouldReconnect = true }
+        }
+
+        if shouldReconnect {
+            let cooldown = reconnectCooldown()
+            if let last = lastReconnectAttempt, Date().timeIntervalSince(last) < cooldown {
+                if state != .paused { state = .waiting }
+                pushUI("жду повтора…")
+            } else {
+                startReconnect(reason: "нет связи с \(S.targetDevice)")
+            }
+            return
+        }
+
+        pushUI(detail.isEmpty ? "ожидание" : detail)
     }
 
-    // MARK: Переподключение (worker)
-    private func startReconnect(force: Bool, reason: String) {
+    // MARK: Переподключение
+    private func startReconnect(reason: String) {
         guard state != .reconnecting else { return }
         state = .reconnecting
         reconnectStartedAt = Date()
         lastReconnectAttempt = Date()
-        log("\(reason) — бужу \(kTargetDevice) по Bluetooth…")
+        log("\(reason) — бужу \(S.targetDevice) по Bluetooth…")
         pushUI("бужу телефон…")
 
+        // освобождаем сессию фонового скана, чтобы не конфликтовать
+        monitorBridge?.stopMonitoring()
+
         guard HotspotBridge.apiAvailable() else {
-            log("SFRemoteHotspotSession недоступен — пробую прямое подключение")
-            _ = joinWiFi(iface, ssid: kTargetSSID, password: nil)
+            log("API недоступен — пробую прямое подключение")
+            _ = joinWiFi(iface, ssid: S.targetDevice, password: nil)
             finishReconnect()
             return
         }
 
         let b = HotspotBridge()
-        bridge = b
+        wakeBridge = b
+        let tmo = TimeInterval(S.wakeTimeout)
+        let att = S.wakeAttempts
         DispatchQueue.main.async { [weak self] in
-            b.wakeTarget(kTargetDevice, timeout: kWakeTimeout) { ssid, pw, err in
+            b.wakeTarget(S.targetDevice, timeout: tmo, attempts: att) { ssid, pw, err in
                 guard let self = self else { return }
                 self.worker.async { self.handleWake(ssid: ssid, pw: pw, err: err) }
             }
@@ -326,15 +413,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let ok = joinWiFi(iface, ssid: ssid, password: pw)
             log(ok ? "команда подключения к \(ssid) отправлена" : "подключение к \(ssid) не подтвердилось")
         } else {
-            log("не удалось разбудить по Bluetooth: \(err ?? "нет ответа") — пробую прямое подключение")
+            log("не удалось разбудить: \(err ?? "нет ответа") — пробую прямое подключение")
             pushUI("пробую напрямую…")
-            _ = joinWiFi(iface, ssid: kTargetSSID, password: nil)
+            _ = joinWiFi(iface, ssid: S.targetDevice, password: nil)
         }
         finishReconnect()
     }
 
     private func finishReconnect() {
-        bridge = nil
+        wakeBridge = nil
         reconnectStartedAt = nil
 
         var hot = false
@@ -344,26 +431,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if hot {
-            state = .active; armed = true; reconnectFails = 0
+            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil
             log("на хотспоте — страж взведён")
-            pushUI("держу \(kTargetSSID)")
+            notifyUser("Подключился к \(S.targetDevice)")
+            pushUI("держу \(S.targetDevice)")
         } else {
             reconnectFails += 1
             let ip = currentIP(iface)
             let hasOther = (ip != nil) && !(ip!.hasPrefix(kHotspotPrefix))
-            if hasOther {
+            if hasOther && S.mode != .aggressive {
                 state = .paused
-                log("переподключиться не вышло, Mac на другой сети (\(ip ?? "?")) — пауза")
-                pushUI("пауза")
+                log("не переподключился, Mac на другой сети (\(ip ?? "?")) — пауза")
+                pushUI("пауза (на другой сети)")
             } else {
-                state = armed ? .active : .waiting   // tick повторит с бэкоффом
-                log("переподключиться не вышло — повтор позже")
+                state = .waiting
+                log("не переподключился — повтор позже")
                 pushUI("жду повтора…")
             }
         }
+        applyMonitoring()   // вернуть фоновый скан, если он включён
     }
 
-    // MARK: UI (главный поток)
+    // MARK: UI
     private func refreshUI(state: KeeperState, detail: String) {
         lastDetail = detail
         let symbol: String
@@ -384,11 +473,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func statusLine(_ state: KeeperState, _ detail: String) -> String {
         switch state {
-        case .active:       return "● Активен — \(detail)"
+        case .active:       return "● Подключён к телефону — \(detail)"
         case .reconnecting: return "↻ \(detail)"
-        case .waiting:      return "○ Ожидание — подключись к \(kTargetSSID)"
-        case .paused:       return "⏸ Пауза — Mac на другой сети"
-        case .stopped:      return "◼ Выключен"
+        case .waiting:      return "○ Жду подключения к \(S.targetDevice)"
+        case .paused:       return "⏸ \(detail.isEmpty ? "Пауза" : detail)"
+        case .stopped:      return "◼ Выключено"
         }
     }
 
@@ -398,43 +487,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let status = NSMenuItem(title: statusLine(state, detail), action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+        if S.persistentScan {
+            let near = NSMenuItem(title: phoneNearby ? "   телефон рядом (Bluetooth)" : "   телефон не виден", action: nil, keyEquivalent: "")
+            near.isEnabled = false
+            menu.addItem(near)
+        }
         menu.addItem(.separator())
 
-        let onItem = NSMenuItem(title: "Страж включён", action: #selector(toggleEnabled), keyEquivalent: "")
+        let onItem = NSMenuItem(title: "Автоматически держать связь", action: #selector(toggleEnabled), keyEquivalent: "")
         onItem.target = self
-        onItem.state = (state == .stopped) ? .off : .on
+        onItem.state = S.enabled ? .on : .off
         menu.addItem(onItem)
 
-        let reconnectItem = NSMenuItem(title: "Переподключиться сейчас",
+        let reconnectItem = NSMenuItem(title: "Подключиться к телефону сейчас",
                                        action: #selector(forceReconnect), keyEquivalent: "r")
         reconnectItem.target = self
-        reconnectItem.isEnabled = (state != .stopped && state != .reconnecting)
+        reconnectItem.isEnabled = (state != .reconnecting)
         menu.addItem(reconnectItem)
 
-        let diagItem = NSMenuItem(title: "Проверить: найти телефон…",
+        let diagItem = NSMenuItem(title: "Проверить телефон (Bluetooth)…",
                                   action: #selector(diagnoseDevices), keyEquivalent: "")
         diagItem.target = self
         menu.addItem(diagItem)
 
-        let loginItem = NSMenuItem(title: "Запускать при входе в систему",
-                                   action: #selector(toggleLogin), keyEquivalent: "")
-        loginItem.target = self
-        loginItem.state = isLoginEnabled() ? .on : .off
-        menu.addItem(loginItem)
-
         menu.addItem(.separator())
 
-        let logItem = NSMenuItem(title: "Открыть журнал", action: #selector(openLog), keyEquivalent: "")
+        let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        let logItem = NSMenuItem(title: "Показать журнал", action: #selector(openLog), keyEquivalent: "")
         logItem.target = self
         menu.addItem(logItem)
 
-        let aboutItem = NSMenuItem(title: "О программе HotspotKeeper…", action: #selector(showAbout), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: "О программе…", action: #selector(showAbout), keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
 
         menu.addItem(.separator())
 
-        let quit = NSMenuItem(title: "Выйти", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Выйти из HotspotKeeper", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
 
@@ -443,25 +535,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Действия меню
     @objc private func toggleEnabled() {
+        S.enabled.toggle()
+        log(S.enabled ? "страж включён" : "страж выключен")
         worker.async { [weak self] in
             guard let self else { return }
-            if self.state == .stopped {
-                self.state = .waiting; log("страж включён")
-            } else {
-                self.state = .stopped; log("страж выключен")
-            }
-            self.pushUI(self.state == .stopped ? "выключен" : "ожидание")
+            self.state = S.enabled ? .waiting : .stopped
+            self.applyMonitoring()
+            self.pushUI(S.enabled ? "ожидание" : "выключено")
         }
     }
 
     @objc private func forceReconnect() {
         worker.async { [weak self] in
             guard let self else { return }
-            if self.state == .stopped { self.state = .waiting }
+            if !S.enabled { S.enabled = true; self.applyMonitoring() }
             guard self.state != .reconnecting else { return }
             self.armed = true
             self.reconnectFails = 0
-            self.startReconnect(force: true, reason: "ручной запуск")
+            self.lastReconnectAttempt = nil
+            self.startReconnect(reason: "ручной запуск")
         }
     }
 
@@ -471,20 +563,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let b = HotspotBridge()
-        bridge = b
-        pushUI("ищу телефон…")
+        wakeBridge = b
         b.listDevices(for: 4) { [weak self] names in
-            guard let self else { return }
-            self.bridge = nil
+            guard let self = self else { return }
+            self.wakeBridge = nil
             let msg: String
             if names.isEmpty {
-                msg = "Поблизости не нашёл устройств с тем же Apple ID.\n\nПроверь: Bluetooth включён на Mac и iPhone, оба в одном Apple ID, Режим модема включён."
+                msg = "Поблизости не нашёл устройств с тем же Apple ID.\n\nПроверь: Bluetooth включён на Mac и iPhone, оба в одном Apple ID, Режим модема включён, iPhone разблокирован."
             } else {
-                msg = "Нашёл по Bluetooth:\n• " + names.joined(separator: "\n• ")
-                    + "\n\nЦель стража: \(kTargetDevice)"
+                msg = "Нашёл по Bluetooth:\n• " + names.joined(separator: "\n• ") + "\n\nЦель: \(S.targetDevice)"
             }
             self.showInfo(msg)
         }
+    }
+
+    @objc private func openSettings() {
+        if settingsWC == nil {
+            settingsWC = SettingsWindowController { [weak self] in self?.settingsChanged() }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWC?.showWindow(nil)
+        settingsWC?.window?.makeKeyAndOrderFront(nil)
     }
 
     private func showInfo(_ text: String) {
@@ -496,42 +595,216 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
-    @objc private func toggleLogin() {
-        let enable = !isLoginEnabled()
-        setLoginEnabled(enable)
-        refreshUI(state: state, detail: lastDetail)
-    }
-
-    @objc private func openLog() {
-        NSWorkspace.shared.open(logURL)
-    }
+    @objc private func openLog() { NSWorkspace.shared.open(logURL) }
 
     @objc private func showAbout() {
-        let alert = NSAlert()
-        alert.messageText = "HotspotKeeper 2.0"
-        alert.informativeText = """
-        Держит подключение Mac к Личному хотспоту iPhone (\(kTargetSSID)) и при обрыве \
-        переподключает сам.
+        showInfo("""
+        HotspotKeeper 3.0
 
-        Страж взводится, когда ты сам подключишься к хотспоту. Пока ты на нём — шлёт \
-        keep-alive на шлюз, чтобы iPhone реже усыплял раздачу.
+        Держит подключение Mac к Личному хотспоту iPhone (\(S.targetDevice)) и при обрыве \
+        переподключает сам — по Bluetooth будит iPhone (системный Instant Hotspot API), \
+        получает SSID и пароль и подключается.
 
-        При обрыве (и если другой рабочей сети нет) страж по Bluetooth будит iPhone \
-        системным механизмом Instant Hotspot (SFRemoteHotspotSession), получает SSID и \
-        пароль и переподключается. Если ты ушёл на знакомую Wi-Fi — страж не мешает.
+        Настрой поведение в «Настройки…»: когда переподключаться (мягко / при пропаже \
+        интернета / агрессивно), keep-alive, таймауты, фоновый поиск, автозапуск, уведомления.
 
-        Нужно: Bluetooth на Mac и iPhone, один Apple ID, включённый Режим модема. \
         Геолокация не используется.
-        """
-        alert.addButton(withTitle: "ОК")
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        """)
     }
 
     @objc private func quit() {
         log("выход по команде пользователя")
+        monitorBridge?.stopMonitoring()
         NSApp.terminate(nil)
     }
+}
+
+// MARK: - Окно настроек
+
+final class SettingsWindowController: NSWindowController {
+    private let onChange: () -> Void
+
+    init(onChange: @escaping () -> Void) {
+        self.onChange = onChange
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 560),
+                         styleMask: [.titled, .closable],
+                         backing: .buffered, defer: false)
+        w.title = "Настройки HotspotKeeper"
+        w.isReleasedWhenClosed = false
+        w.center()
+        super.init(window: w)
+        buildUI()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    // --- хелперы построения ---
+    private func header(_ t: String) -> NSView {
+        let l = NSTextField(labelWithString: t)
+        l.font = NSFont.boldSystemFont(ofSize: 13)
+        return l
+    }
+    private func labeled(_ text: String, _ control: NSView) -> NSView {
+        let l = NSTextField(labelWithString: text)
+        l.font = NSFont.systemFont(ofSize: 12)
+        l.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        l.lineBreakMode = .byWordWrapping
+        l.preferredMaxLayoutWidth = 250
+        let row = NSStackView(views: [l, NSView(), control])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.distribution = .fill
+        (row.views[1]).setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return row
+    }
+    private func hint(_ t: String) -> NSView {
+        let l = NSTextField(wrappingLabelWithString: t)
+        l.font = NSFont.systemFont(ofSize: 10)
+        l.textColor = .secondaryLabelColor
+        return l
+    }
+
+    private var deadSecLabel: NSTextField!
+    private var modePopup: NSPopUpButton!
+    private var deadSecStepper: NSStepper!
+    private var deadSecRow: NSView!
+
+    private func buildUI() {
+        guard let win = window else { return }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        // Телефон
+        stack.addArrangedSubview(header("Телефон"))
+        let targetField = NSTextField(string: S.targetDevice)
+        targetField.placeholderString = "имя iPhone"
+        targetField.target = self; targetField.action = #selector(targetChanged(_:))
+        targetField.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        stack.addArrangedSubview(labeled("Имя iPhone (как в списке Bluetooth)", targetField))
+        self.targetField = targetField
+
+        stack.addArrangedSubview(spacer())
+        // Когда переподключаться
+        stack.addArrangedSubview(header("Когда переподключаться"))
+        modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        modePopup.addItems(withTitles: [
+            "Только если нет другой сети",
+            "Если у Wi-Fi пропал интернет",
+            "Всегда держать телефон (агрессивно)",
+        ])
+        modePopup.selectItem(at: S.mode.rawValue)
+        modePopup.target = self; modePopup.action = #selector(modeChanged(_:))
+        stack.addArrangedSubview(labeled("Режим", modePopup))
+        stack.addArrangedSubview(hint("Мягко: не трогаем, пока есть любая рабочая сеть (домашний Wi-Fi важнее). Агрессивно: держим телефон даже поверх рабочей сети."))
+
+        deadSecStepper = NSStepper()
+        deadSecStepper.minValue = 5; deadSecStepper.maxValue = 300; deadSecStepper.increment = 5
+        deadSecStepper.integerValue = S.deadInternetSeconds
+        deadSecStepper.target = self; deadSecStepper.action = #selector(deadSecChanged(_:))
+        deadSecLabel = NSTextField(labelWithString: "\(S.deadInternetSeconds) с")
+        let deadBox = NSStackView(views: [deadSecLabel, deadSecStepper]); deadBox.spacing = 6
+        deadSecRow = labeled("Ждать без интернета перед переключением", deadBox)
+        stack.addArrangedSubview(deadSecRow)
+
+        stack.addArrangedSubview(spacer())
+        // Удержание
+        stack.addArrangedSubview(header("Удержание связи"))
+        keepAliveCheck = NSButton(checkboxWithTitle: "Пинговать телефон (keep-alive), чтобы реже усыплял раздачу", target: self, action: #selector(keepAliveChanged(_:)))
+        keepAliveCheck.state = S.keepAlive ? .on : .off
+        stack.addArrangedSubview(keepAliveCheck)
+        tickStepper = NSStepper(); tickStepper.minValue = 1; tickStepper.maxValue = 30; tickStepper.integerValue = S.tickSeconds
+        tickStepper.target = self; tickStepper.action = #selector(tickChanged(_:))
+        tickLabel = NSTextField(labelWithString: "\(S.tickSeconds) с")
+        let tickBox = NSStackView(views: [tickLabel, tickStepper]); tickBox.spacing = 6
+        stack.addArrangedSubview(labeled("Как часто проверять связь", tickBox))
+
+        stack.addArrangedSubview(spacer())
+        // Переподключение
+        stack.addArrangedSubview(header("Переподключение"))
+        wakeTimeoutStepper = NSStepper(); wakeTimeoutStepper.minValue = 5; wakeTimeoutStepper.maxValue = 60; wakeTimeoutStepper.increment = 5
+        wakeTimeoutStepper.integerValue = S.wakeTimeout
+        wakeTimeoutStepper.target = self; wakeTimeoutStepper.action = #selector(wakeTimeoutChanged(_:))
+        wakeTimeoutLabel = NSTextField(labelWithString: "\(S.wakeTimeout) с")
+        let wtBox = NSStackView(views: [wakeTimeoutLabel, wakeTimeoutStepper]); wtBox.spacing = 6
+        stack.addArrangedSubview(labeled("Сколько ждать ответа телефона", wtBox))
+
+        wakeAttemptsStepper = NSStepper(); wakeAttemptsStepper.minValue = 1; wakeAttemptsStepper.maxValue = 5; wakeAttemptsStepper.integerValue = S.wakeAttempts
+        wakeAttemptsStepper.target = self; wakeAttemptsStepper.action = #selector(wakeAttemptsChanged(_:))
+        wakeAttemptsLabel = NSTextField(labelWithString: "\(S.wakeAttempts)")
+        let waBox = NSStackView(views: [wakeAttemptsLabel, wakeAttemptsStepper]); waBox.spacing = 6
+        stack.addArrangedSubview(labeled("Попыток пробуждения", waBox))
+
+        persistentCheck = NSButton(checkboxWithTitle: "Искать телефон в фоне постоянно (ловит быстрее)", target: self, action: #selector(persistentChanged(_:)))
+        persistentCheck.state = S.persistentScan ? .on : .off
+        stack.addArrangedSubview(persistentCheck)
+
+        stack.addArrangedSubview(spacer())
+        // Прочее
+        stack.addArrangedSubview(header("Прочее"))
+        notifyCheck = NSButton(checkboxWithTitle: "Показывать уведомления о переподключении", target: self, action: #selector(notifyChanged(_:)))
+        notifyCheck.state = S.notify ? .on : .off
+        stack.addArrangedSubview(notifyCheck)
+        loginCheck = NSButton(checkboxWithTitle: "Запускать при входе в систему", target: self, action: #selector(loginChanged(_:)))
+        loginCheck.state = isLoginEnabled() ? .on : .off
+        stack.addArrangedSubview(loginCheck)
+
+        let content = NSView()
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+        ])
+        win.contentView = content
+        updateDeadSecEnabled()
+    }
+
+    private func spacer() -> NSView {
+        let v = NSView()
+        v.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        return v
+    }
+
+    private var targetField: NSTextField!
+    private var keepAliveCheck: NSButton!
+    private var tickStepper: NSStepper!
+    private var tickLabel: NSTextField!
+    private var wakeTimeoutStepper: NSStepper!
+    private var wakeTimeoutLabel: NSTextField!
+    private var wakeAttemptsStepper: NSStepper!
+    private var wakeAttemptsLabel: NSTextField!
+    private var persistentCheck: NSButton!
+    private var notifyCheck: NSButton!
+    private var loginCheck: NSButton!
+
+    private func updateDeadSecEnabled() {
+        let on = (S.mode == .deadInternet)
+        deadSecStepper.isEnabled = on
+        deadSecLabel.textColor = on ? .labelColor : .secondaryLabelColor
+    }
+
+    // --- действия ---
+    @objc private func targetChanged(_ s: NSTextField) {
+        let v = s.stringValue.trimmingCharacters(in: .whitespaces)
+        if !v.isEmpty { S.targetDevice = v }
+        onChange()
+    }
+    @objc private func modeChanged(_ s: NSPopUpButton) {
+        S.mode = SwitchMode(rawValue: s.indexOfSelectedItem) ?? .onlyNoNetwork
+        updateDeadSecEnabled(); onChange()
+    }
+    @objc private func deadSecChanged(_ s: NSStepper) { S.deadInternetSeconds = s.integerValue; deadSecLabel.stringValue = "\(s.integerValue) с"; onChange() }
+    @objc private func keepAliveChanged(_ s: NSButton) { S.keepAlive = (s.state == .on); onChange() }
+    @objc private func tickChanged(_ s: NSStepper) { S.tickSeconds = s.integerValue; tickLabel.stringValue = "\(s.integerValue) с"; onChange() }
+    @objc private func wakeTimeoutChanged(_ s: NSStepper) { S.wakeTimeout = s.integerValue; wakeTimeoutLabel.stringValue = "\(s.integerValue) с"; onChange() }
+    @objc private func wakeAttemptsChanged(_ s: NSStepper) { S.wakeAttempts = s.integerValue; wakeAttemptsLabel.stringValue = "\(s.integerValue)"; onChange() }
+    @objc private func persistentChanged(_ s: NSButton) { S.persistentScan = (s.state == .on); onChange() }
+    @objc private func notifyChanged(_ s: NSButton) { S.notify = (s.state == .on); onChange() }
+    @objc private func loginChanged(_ s: NSButton) { setLoginEnabled(s.state == .on); onChange() }
 }
 
 // MARK: - Точка входа

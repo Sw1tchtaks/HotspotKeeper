@@ -2,11 +2,15 @@
 # Сборка HotspotKeeper.app без Xcode (нужны Command Line Tools: clang + swiftc).
 # Objective-C мост (приватный API Instant Hotspot) компилируется clang-ом и
 # линкуется в Swift-бинарь через bridging header.
+#
+# Результат кладётся в Result/ (готовый продукт) и ставится копией в
+# ~/Applications (чтобы запускался как обычное приложение из Spotlight/Launchpad).
 set -euo pipefail
 
 PROJ="$HOME/FilesMac/WorkVibecode/Project/HotspotKeeper"
 RES="$HOME/FilesMac/WorkVibecode/Result/HotspotKeeper"
 APP="$RES/HotspotKeeper.app"
+INSTALL="$HOME/Applications/HotspotKeeper.app"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
@@ -21,16 +25,23 @@ swiftc -O -framework AppKit \
   -o "$BUILD/HotspotKeeper" \
   "$PROJ/main.swift" "$BUILD/HotspotBridge.o"
 
-echo "→ Собираю .app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$PROJ/Info.plist" "$APP/Contents/Info.plist"
-if [ -f "$PROJ/AppIcon.icns" ]; then
-  cp "$PROJ/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-fi
-cp "$BUILD/HotspotKeeper" "$APP/Contents/MacOS/HotspotKeeper"
+assemble() {   # $1 = путь к .app
+  local app="$1"
+  rm -rf "$app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  cp "$PROJ/Info.plist" "$app/Contents/Info.plist"
+  [ -f "$PROJ/AppIcon.icns" ] && cp "$PROJ/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+  cp "$BUILD/HotspotKeeper" "$app/Contents/MacOS/HotspotKeeper"
+  codesign --force --sign - --timestamp=none "$app" >/dev/null 2>&1
+}
 
-echo "→ Ad-hoc подпись"
-codesign --force --sign - --timestamp=none "$APP"
+echo "→ Собираю .app в Result"
+assemble "$APP"
 
-echo "✓ Готово: $APP"
+echo "→ Устанавливаю в ~/Applications"
+mkdir -p "$HOME/Applications"
+assemble "$INSTALL"
+
+echo "✓ Готово:"
+echo "   продукт:   $APP"
+echo "   установка: $INSTALL"

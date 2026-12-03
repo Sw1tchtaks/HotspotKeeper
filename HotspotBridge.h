@@ -18,19 +18,27 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)apiAvailable;
 
 /// Разбудить хотспот по Bluetooth и получить креды.
-/// targetName — имя устройства (пусто = первое найденное). timeout — предел ожидания.
+/// targetName — имя устройства (пусто = первое найденное).
+/// timeout — предел ожидания; maxAttempts — сколько раз пробовать пробуждение.
 /// completion вызывается на главном потоке ровно один раз: либо (ssid, password, nil),
 /// либо (nil, nil, error).
 - (void)wakeTarget:(NSString *)targetName
            timeout:(NSTimeInterval)timeout
+          attempts:(NSInteger)maxAttempts
         completion:(void (^)(NSString * _Nullable ssid,
                              NSString * _Nullable password,
                              NSString * _Nullable error))completion;
 
-/// Диагностика: просто перечислить имена устройств, найденных за `seconds`.
+/// Диагностика: перечислить имена устройств, найденных за `seconds`.
 /// completion вызывается на главном потоке один раз.
 - (void)listDevicesFor:(NSTimeInterval)seconds
             completion:(void (^)(NSArray<NSString *> *names))completion;
+
+/// Фоновый мониторинг: держать скан постоянно и сообщать, виден ли телефон.
+/// onUpdate вызывается на главном потоке при каждом обновлении списка.
+- (void)startMonitoring:(NSString *)targetName
+               onUpdate:(void (^)(BOOL present, NSString * _Nullable name))onUpdate;
+- (void)stopMonitoring;
 
 @end
 

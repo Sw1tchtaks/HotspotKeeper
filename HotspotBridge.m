@@ -33,11 +33,15 @@ static BOOL HKLoadSharing(void) {
 @property (nonatomic, copy) NSArray *lastList;       // последний список устройств от делегата
 @property (nonatomic, copy) void (^wakeDone)(NSString * _Nullable, NSString * _Nullable, NSString * _Nullable);
 @property (nonatomic, copy) void (^listDone)(NSArray<NSString *> *);
+@property (nonatomic, copy) void (^monitorUpdate)(BOOL, NSString * _Nullable);
+@property (nonatomic, copy) NSString *monitorTarget;
 @property (nonatomic, strong) NSMutableArray<NSString *> *seenNames;
 @property (nonatomic) BOOL finished;
 @property (nonatomic) BOOL waking;                   // идёт enableHotspotForDevice
-@property (nonatomic) int  wakeAttempts;
+@property (nonatomic) NSInteger wakeAttempts;
+@property (nonatomic) NSInteger maxAttempts;
 @property (nonatomic) BOOL listMode;
+@property (nonatomic) BOOL monitoring;
 @end
 
 @implementation HotspotBridge
@@ -88,11 +92,11 @@ static BOOL HKLoadSharing(void) {
     self.session = nil;
 }
 
-// периодический «пинок» скана, пока не закончили
+// периодический «пинок» скана, пока идёт ожидание пробуждения
 - (void)scheduleKick {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (self.finished) return;
+        if (self.finished || self.monitoring || self.listMode) return;
         if (!self.waking) [self restartBrowse];
         [self scheduleKick];
     });
@@ -115,13 +119,16 @@ static BOOL HKLoadSharing(void) {
 
 - (void)wakeTarget:(NSString *)targetName
            timeout:(NSTimeInterval)timeout
+          attempts:(NSInteger)maxAttempts
         completion:(void (^)(NSString * _Nullable, NSString * _Nullable, NSString * _Nullable))completion {
     self.target = HKNormalize(targetName);
     self.wakeDone = completion;
     self.finished = NO;
     self.waking = NO;
     self.wakeAttempts = 0;
+    self.maxAttempts = MAX(1, maxAttempts);
     self.listMode = NO;
+    self.monitoring = NO;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![self startSession]) {
@@ -138,11 +145,11 @@ static BOOL HKLoadSharing(void) {
     });
 }
 
-- (id)matchInList:(NSArray *)list {
+- (id)matchInList:(NSArray *)list target:(NSString *)target {
     for (id d in list) {
-        if (self.target.length == 0) return d;              // авто = первое
+        if (target.length == 0) return d;                   // авто = первое
         NSString *n = HKNormalize(HKDeviceName(d));
-        if (n.length > 0 && [n isEqualToString:self.target]) return d;
+        if (n.length > 0 && [n isEqualToString:target]) return d;
     }
     return nil;
 }
@@ -150,12 +157,12 @@ static BOOL HKLoadSharing(void) {
 // попытаться разбудить по текущему списку (главный поток)
 - (void)tryWakeFromList {
     if (self.finished || self.waking) return;
-    id dev = [self matchInList:self.lastList];
+    id dev = [self matchInList:self.lastList target:self.target];
     if (!dev) return;
 
     self.waking = YES;
     self.wakeAttempts++;
-    int thisAttempt = self.wakeAttempts;
+    NSInteger thisAttempt = self.wakeAttempts;
 
     void (^wakeCB)(id, id, id, id) = ^(id a, id b, id c, id d) {
         NSString *ssid = [a isKindOfClass:NSString.class] ? a : nil;
@@ -168,12 +175,11 @@ static BOOL HKLoadSharing(void) {
         if (self.finished) return;
         NSError *e = [d isKindOfClass:NSError.class] ? d
                    : ([c isKindOfClass:NSError.class] ? c : nil);
-        if (thisAttempt >= 3) {
+        if (thisAttempt >= self.maxAttempts) {
             [self finishWakeSSID:nil pw:nil
-                           error:(e.localizedDescription ?: @"телефон не отозвался после 3 попыток")];
+                           error:(e.localizedDescription ?: @"телефон не отозвался")];
             return;
         }
-        // повтор через 3 сек: подхлестнём скан и попробуем снова
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (self.finished) return;
@@ -197,6 +203,7 @@ static BOOL HKLoadSharing(void) {
     self.seenNames = [NSMutableArray array];
     self.finished = NO;
     self.listMode = YES;
+    self.monitoring = NO;
 
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![self startSession]) {
@@ -224,9 +231,38 @@ static BOOL HKLoadSharing(void) {
     });
 }
 
+#pragma mark - monitoring
+
+- (void)startMonitoring:(NSString *)targetName
+               onUpdate:(void (^)(BOOL, NSString * _Nullable))onUpdate {
+    self.monitorTarget = HKNormalize(targetName);
+    self.monitorUpdate = onUpdate;
+    self.monitoring = YES;
+    self.listMode = NO;
+    self.finished = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self startSession];
+    });
+}
+
+- (void)stopMonitoring {
+    self.monitoring = NO;
+    self.monitorUpdate = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self stopSession];
+    });
+}
+
 #pragma mark - delegate (SFRemoteHotspotSessionDelegate)
 
 - (void)session:(id)session updatedFoundDevices:(NSArray *)list {
+    if (self.monitoring) {
+        id dev = [self matchInList:(list ?: @[]) target:self.monitorTarget];
+        NSString *name = dev ? HKDeviceName(dev) : nil;
+        void (^cb)(BOOL, NSString *) = self.monitorUpdate;
+        if (cb) cb(dev != nil, name);
+        return;
+    }
     if (self.listMode) {
         for (id d in list) {
             NSString *n = HKDeviceName(d);
