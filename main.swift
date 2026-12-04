@@ -549,21 +549,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
 
-        let onItem = NSMenuItem(title: "Автоматически держать связь", action: #selector(toggleEnabled), keyEquivalent: "")
+        let onItem = NSMenuItem(title: "Автоподключение", action: #selector(toggleEnabled), keyEquivalent: "")
         onItem.target = self
         onItem.state = S.enabled ? .on : .off
         menu.addItem(onItem)
 
-        let reconnectItem = NSMenuItem(title: "Подключиться к телефону сейчас",
+        let reconnectItem = NSMenuItem(title: "Подключиться сейчас",
                                        action: #selector(forceReconnect), keyEquivalent: "r")
         reconnectItem.target = self
         reconnectItem.isEnabled = (state != .reconnecting)
         menu.addItem(reconnectItem)
-
-        let diagItem = NSMenuItem(title: "Проверить телефон (Bluetooth)…",
-                                  action: #selector(diagnoseDevices), keyEquivalent: "")
-        diagItem.target = self
-        menu.addItem(diagItem)
 
         menu.addItem(.separator())
 
@@ -571,17 +566,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let logItem = NSMenuItem(title: "Показать журнал", action: #selector(openLog), keyEquivalent: "")
+        let logItem = NSMenuItem(title: "Журнал", action: #selector(openLog), keyEquivalent: "")
         logItem.target = self
         menu.addItem(logItem)
 
-        let aboutItem = NSMenuItem(title: "О программе…", action: #selector(showAbout), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: "О программе", action: #selector(showAbout), keyEquivalent: "")
         aboutItem.target = self
         menu.addItem(aboutItem)
 
         menu.addItem(.separator())
 
-        let quit = NSMenuItem(title: "Выйти из HotspotKeeper", action: #selector(quit), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "Выйти", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
 
@@ -634,7 +629,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         if settingsWC == nil {
-            settingsWC = SettingsWindowController { [weak self] in self?.settingsChanged() }
+            settingsWC = SettingsWindowController(
+                onChange: { [weak self] in self?.settingsChanged() },
+                onCheckPhone: { [weak self] in self?.diagnoseDevices() })
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWC?.showWindow(nil)
@@ -681,9 +678,11 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 final class SettingsWindowController: NSWindowController {
     private let onChange: () -> Void
+    private let onCheckPhone: () -> Void
 
-    init(onChange: @escaping () -> Void) {
+    init(onChange: @escaping () -> Void, onCheckPhone: @escaping () -> Void) {
         self.onChange = onChange
+        self.onCheckPhone = onCheckPhone
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
                          styleMask: [.titled, .closable, .resizable],
                          backing: .buffered, defer: false)
@@ -762,6 +761,8 @@ final class SettingsWindowController: NSWindowController {
 
         let battBtn = NSButton(title: "Подробнее…", target: self, action: #selector(showBatteryInfo))
         battBtn.bezelStyle = .rounded
+        let checkBtn = NSButton(title: "Проверить…", target: self, action: #selector(checkPhone))
+        checkBtn.bezelStyle = .rounded
 
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
@@ -833,6 +834,7 @@ final class SettingsWindowController: NSWindowController {
 
         addHeader("Телефон")
         addRow(row("Имя iPhone", "Имя из списка Bluetooth.", targetField))
+        addRow(row("Проверить телефон", "Найти iPhone по Bluetooth.", checkBtn))
 
         addHeader("Когда переподключаться")
         addRow(row("Режим", "🔋 «Всегда» тратит больше всего.", modePopup))
@@ -912,6 +914,8 @@ final class SettingsWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
+
+    @objc private func checkPhone() { onCheckPhone() }
 
     // --- действия ---
     @objc private func targetChanged(_ s: NSTextField) {
