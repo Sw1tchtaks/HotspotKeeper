@@ -721,16 +721,20 @@ final class SettingsWindowController: NSWindowController {
         } else {
             left = t
         }
-        left.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        left.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         left.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.setContentHuggingPriority(.required, for: .horizontal)
         control.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let r = NSStackView(views: [left, control])
+        // растягивающийся зазор — прижимает контрол к правому краю (единообразно во всех строках)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let r = NSStackView(views: [left, spacer, control])
         r.orientation = .horizontal
         r.alignment = .centerY
         r.distribution = .fill
-        r.spacing = 12
-        r.edgeInsets = NSEdgeInsets(top: 9, left: 2, bottom: 9, right: 2)
+        r.spacing = 10
+        r.edgeInsets = NSEdgeInsets(top: 11, left: 2, bottom: 11, right: 2)
         return r
     }
     private func stepperBox(_ stepper: NSStepper, _ valueLabel: NSTextField) -> NSView {
