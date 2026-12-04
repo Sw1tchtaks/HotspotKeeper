@@ -528,11 +528,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func statusLine(_ state: KeeperState, _ detail: String) -> String {
         switch state {
-        case .active:       return "● Подключён к телефону — \(detail)"
-        case .reconnecting: return "↻ \(detail)"
-        case .waiting:      return "○ Жду подключения к \(S.targetDevice)"
-        case .paused:       return "⏸ \(detail.isEmpty ? "Пауза" : detail)"
-        case .stopped:      return "◼ Выключено"
+        case .active:       return "Подключён к \(S.targetDevice)"
+        case .reconnecting: return detail.isEmpty ? "Переподключаюсь…" : detail
+        case .waiting:      return "Жду подключения к \(S.targetDevice)"
+        case .paused:       return "Пауза (на другой сети)"
+        case .stopped:      return "Выключено"
         }
     }
 
@@ -562,17 +562,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let settingsItem = NSMenuItem(title: "Настройки…", action: #selector(openSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: "Настройки", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        let logItem = NSMenuItem(title: "Журнал", action: #selector(openLog), keyEquivalent: "")
-        logItem.target = self
-        menu.addItem(logItem)
-
-        let aboutItem = NSMenuItem(title: "О программе", action: #selector(showAbout), keyEquivalent: "")
-        aboutItem.target = self
-        menu.addItem(aboutItem)
 
         menu.addItem(.separator())
 
@@ -631,7 +623,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWC == nil {
             settingsWC = SettingsWindowController(
                 onChange: { [weak self] in self?.settingsChanged() },
-                onCheckPhone: { [weak self] in self?.diagnoseDevices() })
+                onCheckPhone: { [weak self] in self?.diagnoseDevices() },
+                onOpenLog: { [weak self] in self?.openLog() },
+                onAbout: { [weak self] in self?.showAbout() })
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWC?.showWindow(nil)
@@ -679,10 +673,15 @@ final class FlippedView: NSView { override var isFlipped: Bool { true } }
 final class SettingsWindowController: NSWindowController {
     private let onChange: () -> Void
     private let onCheckPhone: () -> Void
+    private let onOpenLog: () -> Void
+    private let onAbout: () -> Void
 
-    init(onChange: @escaping () -> Void, onCheckPhone: @escaping () -> Void) {
+    init(onChange: @escaping () -> Void, onCheckPhone: @escaping () -> Void,
+         onOpenLog: @escaping () -> Void, onAbout: @escaping () -> Void) {
         self.onChange = onChange
         self.onCheckPhone = onCheckPhone
+        self.onOpenLog = onOpenLog
+        self.onAbout = onAbout
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
                          styleMask: [.titled, .closable, .resizable],
                          backing: .buffered, defer: false)
@@ -763,6 +762,10 @@ final class SettingsWindowController: NSWindowController {
         battBtn.bezelStyle = .rounded
         let checkBtn = NSButton(title: "Проверить…", target: self, action: #selector(checkPhone))
         checkBtn.bezelStyle = .rounded
+        let logBtn = NSButton(title: "Открыть…", target: self, action: #selector(openLogAction))
+        logBtn.bezelStyle = .rounded
+        let aboutBtn = NSButton(title: "Показать…", target: self, action: #selector(aboutAction))
+        aboutBtn.bezelStyle = .rounded
 
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
@@ -853,6 +856,10 @@ final class SettingsWindowController: NSWindowController {
         addRow(row("Уведомления о переподключении", nil, notifySwitch))
         addRow(row("Запускать при входе в систему", nil, loginSwitch))
 
+        addHeader("Программа")
+        addRow(row("Журнал работы", "Что делал страж.", logBtn))
+        addRow(row("О программе", "Версия и как устроено.", aboutBtn))
+
         let content = NSView()
         content.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -916,6 +923,8 @@ final class SettingsWindowController: NSWindowController {
     }
 
     @objc private func checkPhone() { onCheckPhone() }
+    @objc private func openLogAction() { onOpenLog() }
+    @objc private func aboutAction() { onAbout() }
 
     // --- действия ---
     @objc private func targetChanged(_ s: NSTextField) {
