@@ -696,74 +696,73 @@ final class SettingsWindowController: NSWindowController {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    // --- хелперы построения (HIG: заголовки секций, выровненные подписи) ---
-    private let kStackWidth: CGFloat = 520   // ширина колонки контента (окно 560 − отступы 40)
-    private let kLabelWidth: CGFloat = 170
-
-    private func makeLabel(_ t: String) -> NSTextField {
+    // --- хелперы (HIG: строка «слева текст — справа контрол», разделители) ---
+    private func header(_ t: String) -> NSView {
         let l = NSTextField(labelWithString: t)
-        l.font = .systemFont(ofSize: 13)
-        l.alignment = .right
-        l.widthAnchor.constraint(equalToConstant: kLabelWidth).isActive = true
+        l.font = .systemFont(ofSize: 15, weight: .bold)
         return l
     }
-    private func formRow(_ text: String, _ control: NSView) -> NSView {
-        let row = NSStackView(views: [makeLabel(text), control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        return row
+    private func separator() -> NSView {
+        let b = NSBox(); b.boxType = .separator
+        return b
     }
-    private func numberRow(_ title: String, _ stepper: NSStepper, _ valueLabel: NSTextField) -> NSView {
+    private func row(_ title: String, _ subtitle: String?, _ control: NSView, _ subWidth: CGFloat = 300) -> NSView {
+        let t = NSTextField(labelWithString: title)
+        t.font = .systemFont(ofSize: 13)
+        let left: NSView
+        if let sub = subtitle {
+            let s = NSTextField(wrappingLabelWithString: sub)
+            s.font = .systemFont(ofSize: 11)
+            s.textColor = .secondaryLabelColor
+            s.preferredMaxLayoutWidth = subWidth
+            let v = NSStackView(views: [t, s])
+            v.orientation = .vertical; v.alignment = .leading; v.spacing = 2
+            left = v
+        } else {
+            left = t
+        }
+        left.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        left.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let r = NSStackView(views: [left, control])
+        r.orientation = .horizontal
+        r.alignment = .centerY
+        r.distribution = .fill
+        r.spacing = 12
+        r.edgeInsets = NSEdgeInsets(top: 9, left: 2, bottom: 9, right: 2)
+        return r
+    }
+    private func stepperBox(_ stepper: NSStepper, _ valueLabel: NSTextField) -> NSView {
         valueLabel.alignment = .right
-        valueLabel.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        valueLabel.font = .systemFont(ofSize: 13)
+        valueLabel.textColor = .secondaryLabelColor
+        valueLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
         let box = NSStackView(views: [valueLabel, stepper])
         box.spacing = 6; box.alignment = .centerY
-        return formRow(title, box)
+        return box
     }
-    private func sectionHeader(_ t: String) -> NSView {
-        let l = NSTextField(labelWithString: t.uppercased())
-        l.font = .systemFont(ofSize: 11, weight: .semibold)
-        l.textColor = .secondaryLabelColor
-        return l
-    }
-    private func hintRow(_ t: String, _ inset: CGFloat = 180) -> NSView {
-        let l = NSTextField(wrappingLabelWithString: t)
-        l.font = .systemFont(ofSize: 11)
-        l.textColor = .secondaryLabelColor
-        l.preferredMaxLayoutWidth = kStackWidth - inset
-        let pad = NSView()
-        pad.widthAnchor.constraint(equalToConstant: inset).isActive = true
-        let row = NSStackView(views: [pad, l])
-        row.orientation = .horizontal
-        row.alignment = .top
-        row.spacing = 0
-        return row
-    }
-    private func section(_ title: String, _ rows: [NSView]) -> NSView {
-        let v = NSStackView(views: [sectionHeader(title)] + rows)
-        v.orientation = .vertical
-        v.alignment = .leading
-        v.spacing = 7
-        if let hdr = v.arrangedSubviews.first { v.setCustomSpacing(10, after: hdr) }
-        return v
+    private func makeSwitch(_ on: Bool, _ action: Selector) -> NSSwitch {
+        let sw = NSSwitch()
+        sw.state = on ? .on : .off
+        sw.target = self; sw.action = action
+        return sw
     }
 
     private var deadSecLabel: NSTextField!
     private var modePopup: NSPopUpButton!
     private var deadSecStepper: NSStepper!
-    private var deadSecRow: NSView!
 
     private func buildUI() {
         guard let win = window else { return }
 
-        let battBtn = NSButton(title: "🔋 Влияние на батарею…", target: self, action: #selector(showBatteryInfo))
+        let battBtn = NSButton(title: "Подробнее…", target: self, action: #selector(showBatteryInfo))
         battBtn.bezelStyle = .rounded
 
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
         targetField.target = self; targetField.action = #selector(targetChanged(_:))
-        targetField.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        targetField.widthAnchor.constraint(equalToConstant: 190).isActive = true
 
         modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         modePopup.addItems(withTitles: [
@@ -779,10 +778,8 @@ final class SettingsWindowController: NSWindowController {
         deadSecStepper.integerValue = S.deadInternetSeconds
         deadSecStepper.target = self; deadSecStepper.action = #selector(deadSecChanged(_:))
         deadSecLabel = NSTextField(labelWithString: "\(S.deadInternetSeconds) с")
-        deadSecRow = numberRow("Ждать без интернета:", deadSecStepper, deadSecLabel)
 
-        keepAliveCheck = NSButton(checkboxWithTitle: "Пинговать телефон (keep-alive)", target: self, action: #selector(keepAliveChanged(_:)))
-        keepAliveCheck.state = S.keepAlive ? .on : .off
+        keepAliveSwitch = makeSwitch(S.keepAlive, #selector(keepAliveChanged(_:)))
         tickStepper = NSStepper(); tickStepper.minValue = 1; tickStepper.maxValue = 30; tickStepper.integerValue = S.tickSeconds
         tickStepper.target = self; tickStepper.action = #selector(tickChanged(_:))
         tickLabel = NSTextField(labelWithString: "\(S.tickSeconds) с")
@@ -794,46 +791,61 @@ final class SettingsWindowController: NSWindowController {
         wakeAttemptsStepper = NSStepper(); wakeAttemptsStepper.minValue = 1; wakeAttemptsStepper.maxValue = 5; wakeAttemptsStepper.integerValue = S.wakeAttempts
         wakeAttemptsStepper.target = self; wakeAttemptsStepper.action = #selector(wakeAttemptsChanged(_:))
         wakeAttemptsLabel = NSTextField(labelWithString: "\(S.wakeAttempts)")
-        persistentCheck = NSButton(checkboxWithTitle: "Искать телефон в фоне постоянно (ловит быстрее)", target: self, action: #selector(persistentChanged(_:)))
-        persistentCheck.state = S.persistentScan ? .on : .off
+        persistentSwitch = makeSwitch(S.persistentScan, #selector(persistentChanged(_:)))
 
-        notifyCheck = NSButton(checkboxWithTitle: "Показывать уведомления о переподключении", target: self, action: #selector(notifyChanged(_:)))
-        notifyCheck.state = S.notify ? .on : .off
-        loginCheck = NSButton(checkboxWithTitle: "Запускать при входе в систему", target: self, action: #selector(loginChanged(_:)))
-        loginCheck.state = isLoginEnabled() ? .on : .off
+        notifySwitch = makeSwitch(S.notify, #selector(notifyChanged(_:)))
+        loginSwitch = makeSwitch(isLoginEnabled(), #selector(loginChanged(_:)))
 
-        let stack = NSStackView(views: [
-            section("Батарея", [
-                hintRow("Главный расход — сам хотспот (iPhone ≈ 8–20% в час; оценки пользователей, не данные Apple). Ниже видно, что добавляет каждая настройка.", 0),
-                battBtn,
-            ]),
-            section("Телефон", [
-                formRow("Имя iPhone:", targetField),
-                hintRow("Как в списке Bluetooth / имя устройства."),
-            ]),
-            section("Когда переподключаться", [
-                formRow("Режим:", modePopup),
-                hintRow("Мягко: не трогаем, пока есть любая рабочая сеть (домашний Wi-Fi важнее). Агрессивно: держим телефон даже поверх рабочей сети."),
-                hintRow("🔋 Мягко — меньше всего расхода; агрессивно — больше всего."),
-                deadSecRow,
-            ]),
-            section("Удержание связи", [
-                keepAliveCheck,
-                hintRow("🔋 iPhone садится чуть быстрее (раздача не засыпает), зато надёжнее против обрывов по простою.", 22),
-                numberRow("Проверять каждые:", tickStepper, tickLabel),
-            ]),
-            section("Переподключение", [
-                numberRow("Ждать ответ телефона:", wakeTimeoutStepper, wakeTimeoutLabel),
-                numberRow("Попыток пробуждения:", wakeAttemptsStepper, wakeAttemptsLabel),
-                persistentCheck,
-                hintRow("🔋 Постоянный Bluetooth-скан — небольшой, но постоянный расход на Mac. Выкл — экономнее (ищем только при обрыве).", 22),
-            ]),
-            section("Прочее", [notifyCheck, loginCheck]),
-        ])
+        let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 18
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
+
+        var prev: NSView?
+        var sectionHasRow = false
+        func pin(_ v: NSView) {
+            stack.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        func addHeader(_ t: String, first: Bool = false) {
+            let h = header(t)
+            pin(h)
+            if !first, let p = prev { stack.setCustomSpacing(22, after: p) }
+            stack.setCustomSpacing(8, after: h)
+            prev = h; sectionHasRow = false
+        }
+        func addRow(_ v: NSView) {
+            if sectionHasRow {
+                let sep = separator(); pin(sep)
+                prev = sep
+            }
+            pin(v)
+            prev = v; sectionHasRow = true
+        }
+
+        addHeader("Батарея", first: true)
+        addRow(row("🔋 Влияние на батарею", "Главный расход — сам хотспот: iPhone ≈ 8–20% в час (оценки пользователей, не Apple).", battBtn))
+
+        addHeader("Телефон")
+        addRow(row("Имя iPhone", "Как в списке Bluetooth / имя устройства.", targetField))
+
+        addHeader("Когда переподключаться")
+        addRow(row("Режим", "Мягко — реже; агрессивно — держим телефон всегда. 🔋 мягко дешевле.", modePopup, 250))
+        addRow(row("Ждать без интернета", "Столько секунд без интернета — и уходим на телефон.", stepperBox(deadSecStepper, deadSecLabel)))
+
+        addHeader("Удержание связи")
+        addRow(row("Keep-alive", "Пинговать телефон, чтобы реже усыплял раздачу. 🔋 iPhone садится чуть быстрее, зато надёжнее.", keepAliveSwitch))
+        addRow(row("Проверять связь каждые", nil, stepperBox(tickStepper, tickLabel)))
+
+        addHeader("Переподключение")
+        addRow(row("Ждать ответ телефона", "Предел ожидания отклика по Bluetooth.", stepperBox(wakeTimeoutStepper, wakeTimeoutLabel)))
+        addRow(row("Попыток пробуждения", nil, stepperBox(wakeAttemptsStepper, wakeAttemptsLabel)))
+        addRow(row("Искать телефон в фоне", "Ловит обрыв быстрее. 🔋 постоянный Bluetooth-скан — небольшой расход на Mac; выкл — экономнее.", persistentSwitch))
+
+        addHeader("Прочее")
+        addRow(row("Уведомления о переподключении", nil, notifySwitch))
+        addRow(row("Запускать при входе в систему", nil, loginSwitch))
 
         let content = NSView()
         content.addSubview(stack)
@@ -854,16 +866,16 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private var targetField: NSTextField!
-    private var keepAliveCheck: NSButton!
+    private var keepAliveSwitch: NSSwitch!
     private var tickStepper: NSStepper!
     private var tickLabel: NSTextField!
     private var wakeTimeoutStepper: NSStepper!
     private var wakeTimeoutLabel: NSTextField!
     private var wakeAttemptsStepper: NSStepper!
     private var wakeAttemptsLabel: NSTextField!
-    private var persistentCheck: NSButton!
-    private var notifyCheck: NSButton!
-    private var loginCheck: NSButton!
+    private var persistentSwitch: NSSwitch!
+    private var notifySwitch: NSSwitch!
+    private var loginSwitch: NSSwitch!
 
     private func updateDeadSecEnabled() {
         let on = (S.mode == .deadInternet)
@@ -908,13 +920,13 @@ final class SettingsWindowController: NSWindowController {
         updateDeadSecEnabled(); onChange()
     }
     @objc private func deadSecChanged(_ s: NSStepper) { S.deadInternetSeconds = s.integerValue; deadSecLabel.stringValue = "\(s.integerValue) с"; onChange() }
-    @objc private func keepAliveChanged(_ s: NSButton) { S.keepAlive = (s.state == .on); onChange() }
+    @objc private func keepAliveChanged(_ s: NSSwitch) { S.keepAlive = (s.state == .on); onChange() }
     @objc private func tickChanged(_ s: NSStepper) { S.tickSeconds = s.integerValue; tickLabel.stringValue = "\(s.integerValue) с"; onChange() }
     @objc private func wakeTimeoutChanged(_ s: NSStepper) { S.wakeTimeout = s.integerValue; wakeTimeoutLabel.stringValue = "\(s.integerValue) с"; onChange() }
     @objc private func wakeAttemptsChanged(_ s: NSStepper) { S.wakeAttempts = s.integerValue; wakeAttemptsLabel.stringValue = "\(s.integerValue)"; onChange() }
-    @objc private func persistentChanged(_ s: NSButton) { S.persistentScan = (s.state == .on); onChange() }
-    @objc private func notifyChanged(_ s: NSButton) { S.notify = (s.state == .on); onChange() }
-    @objc private func loginChanged(_ s: NSButton) { setLoginEnabled(s.state == .on); onChange() }
+    @objc private func persistentChanged(_ s: NSSwitch) { S.persistentScan = (s.state == .on); onChange() }
+    @objc private func notifyChanged(_ s: NSSwitch) { S.notify = (s.state == .on); onChange() }
+    @objc private func loginChanged(_ s: NSSwitch) { setLoginEnabled(s.state == .on); onChange() }
 }
 
 // MARK: - Точка входа
