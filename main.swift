@@ -860,21 +860,43 @@ final class SettingsWindowController: NSWindowController {
         addRow(row("Журнал работы", "Что делал страж.", logBtn))
         addRow(row("О программе", "Версия и как устроено.", aboutBtn))
 
+        // контент в прокрутке — не обрежется на невысоком экране
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = doc
+
         let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18),
-        ])
+        content.addSubview(scroll)
         win.contentView = content
-        win.setContentSize(NSSize(width: 560, height: 640))
-        content.layoutSubtreeIfNeeded()
-        let h = content.fittingSize.height
+        win.setContentSize(NSSize(width: 560, height: 700))
+
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            doc.topAnchor.constraint(equalTo: clip.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            doc.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -18),
+        ])
+        doc.layoutSubtreeIfNeeded()
+        let fit = stack.fittingSize.height + 36
+        let h = min(fit, 760)
         win.setContentSize(NSSize(width: 560, height: h))
         win.center()
-        if CommandLine.arguments.contains("--open-settings") { fputs("HK_FIT_HEIGHT=\(Int(h))\n", stderr) }
+        if CommandLine.arguments.contains("--open-settings") { fputs("HK_FIT_HEIGHT=\(Int(fit)) WIN=\(Int(h))\n", stderr) }
         updateDeadSecEnabled()
     }
 
