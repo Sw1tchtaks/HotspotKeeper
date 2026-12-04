@@ -706,15 +706,15 @@ final class SettingsWindowController: NSWindowController {
         let b = NSBox(); b.boxType = .separator
         return b
     }
-    private func row(_ title: String, _ subtitle: String?, _ control: NSView, _ subWidth: CGFloat = 300) -> NSView {
+    private func row(_ title: String, _ subtitle: String?, _ control: NSView) -> NSView {
         let t = NSTextField(labelWithString: title)
         t.font = .systemFont(ofSize: 13)
         let left: NSView
         if let sub = subtitle {
-            let s = NSTextField(wrappingLabelWithString: sub)
+            let s = NSTextField(labelWithString: sub)   // однострочная, без переноса
             s.font = .systemFont(ofSize: 11)
             s.textColor = .secondaryLabelColor
-            s.preferredMaxLayoutWidth = subWidth
+            s.lineBreakMode = .byTruncatingTail
             let v = NSStackView(views: [t, s])
             v.orientation = .vertical; v.alignment = .leading; v.spacing = 2
             left = v
@@ -829,23 +829,23 @@ final class SettingsWindowController: NSWindowController {
         }
 
         addHeader("Батарея", first: true)
-        addRow(row("🔋 Влияние на батарею", "Главный расход — сам хотспот: iPhone ≈ 8–20% в час (оценки пользователей, не Apple).", battBtn))
+        addRow(row("🔋 Влияние на батарею", "iPhone ≈ 8–20%/час — оценки пользователей, не Apple.", battBtn))
 
         addHeader("Телефон")
-        addRow(row("Имя iPhone", "Как в списке Bluetooth / имя устройства.", targetField))
+        addRow(row("Имя iPhone", "Имя из списка Bluetooth.", targetField))
 
         addHeader("Когда переподключаться")
-        addRow(row("Режим", "Мягко — реже; агрессивно — держим телефон всегда. 🔋 мягко дешевле.", modePopup, 250))
-        addRow(row("Ждать без интернета", "Столько секунд без интернета — и уходим на телефон.", stepperBox(deadSecStepper, deadSecLabel)))
+        addRow(row("Режим", "🔋 «Всегда» тратит больше всего.", modePopup))
+        addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", stepperBox(deadSecStepper, deadSecLabel)))
 
         addHeader("Удержание связи")
-        addRow(row("Keep-alive", "Пинговать телефон, чтобы реже усыплял раздачу. 🔋 iPhone садится чуть быстрее, зато надёжнее.", keepAliveSwitch))
+        addRow(row("Keep-alive", "🔋 iPhone сядет чуть быстрее, зато связь надёжнее.", keepAliveSwitch))
         addRow(row("Проверять связь каждые", nil, stepperBox(tickStepper, tickLabel)))
 
         addHeader("Переподключение")
-        addRow(row("Ждать ответ телефона", "Предел ожидания отклика по Bluetooth.", stepperBox(wakeTimeoutStepper, wakeTimeoutLabel)))
+        addRow(row("Ждать ответ телефона", "Предел ожидания по Bluetooth.", stepperBox(wakeTimeoutStepper, wakeTimeoutLabel)))
         addRow(row("Попыток пробуждения", nil, stepperBox(wakeAttemptsStepper, wakeAttemptsLabel)))
-        addRow(row("Искать телефон в фоне", "Ловит обрыв быстрее. 🔋 постоянный Bluetooth-скан — небольшой расход на Mac; выкл — экономнее.", persistentSwitch))
+        addRow(row("Искать телефон в фоне", "🔋 Ловит обрыв быстрее, но тратит батарею Mac.", persistentSwitch))
 
         addHeader("Прочее")
         addRow(row("Уведомления о переподключении", nil, notifySwitch))
