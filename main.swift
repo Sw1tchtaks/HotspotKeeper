@@ -16,6 +16,7 @@ let kHotspotPrefix = "172.20.10."       // подсеть Личного хот�
 let kGateway = "172.20.10.1"            // шлюз хотспота
 let kBundleID = "com.shiniru.hotspotkeeper"
 let kDefaultDevice = "ShiniruPhone"
+let kRepo = "Sw1tchtaks/HotspotKeeper"   // для проверки обновлений
 
 let logURL: URL = {
     let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -154,6 +155,10 @@ MacRumors, travel-гайды), не Apple; стоимость Bluetooth-скан
 рецензируемые исследования энергопотребления BLE.
 """
 
+func appVersion() -> String {
+    (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
+}
+
 func notifyUser(_ text: String) {
     guard S.notify else { return }
     let safe = text.replacingOccurrences(of: "\"", with: "'")
@@ -291,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iface = wifiInterface()
         state = S.enabled ? .waiting : .stopped
         let api = HotspotBridge.apiAvailable() ? "есть" : "НЕТ"
-        log("HotspotKeeper 3.0 запущен (интерфейс \(iface), цель \(S.targetDevice), API: \(api))")
+        log("HotspotKeeper \(appVersion()) запущен (интерфейс \(iface), цель \(S.targetDevice), API: \(api))")
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageLeading
@@ -625,7 +630,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onChange: { [weak self] in self?.settingsChanged() },
                 onCheckPhone: { [weak self] in self?.diagnoseDevices() },
                 onOpenLog: { [weak self] in self?.openLog() },
-                onAbout: { [weak self] in self?.showAbout() })
+                onAbout: { [weak self] in self?.showAbout() },
+                onCheckUpdate: { [weak self] in self?.checkForUpdate() })
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWC?.showWindow(nil)
@@ -643,9 +649,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openLog() { NSWorkspace.shared.open(logURL) }
 
+    private func versionIsNewer(_ a: String, than b: String) -> Bool {
+        let pa = a.split(separator: ".").map { Int($0) ?? 0 }
+        let pb = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(pa.count, pb.count) {
+            let x = i < pa.count ? pa[i] : 0
+            let y = i < pb.count ? pb[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    private func checkForUpdate() {
+        let current = appVersion()
+        guard let url = URL(string: "https://api.github.com/repos/\(kRepo)/releases/latest") else { return }
+        var req = URLRequest(url: url); req.timeoutInterval = 12
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let data = data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = obj["tag_name"] as? String else {
+                    self.showInfo("Не удалось проверить обновления.\n\(err?.localizedDescription ?? "нет ответа от GitHub")")
+                    return
+                }
+                let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                if self.versionIsNewer(latest, than: current) {
+                    let a = NSAlert()
+                    a.messageText = "Доступна версия \(latest)"
+                    a.informativeText = "Установлена \(current). Открыть страницу загрузки?"
+                    a.addButton(withTitle: "Открыть"); a.addButton(withTitle: "Позже")
+                    NSApp.activate(ignoringOtherApps: true)
+                    if a.runModal() == .alertFirstButtonReturn,
+                       let rel = URL(string: "https://github.com/\(kRepo)/releases/latest") {
+                        NSWorkspace.shared.open(rel)
+                    }
+                } else {
+                    self.showInfo("У тебя последняя версия (\(current)).")
+                }
+            }
+        }.resume()
+    }
+
     @objc private func showAbout() {
         showInfo("""
-        HotspotKeeper 3.0
+        HotspotKeeper \(appVersion())
 
         Держит подключение Mac к Личному хотспоту iPhone (\(S.targetDevice)) и при обрыве \
         переподключает сам — по Bluetooth будит iPhone (системный Instant Hotspot API), \
@@ -675,13 +724,16 @@ final class SettingsWindowController: NSWindowController {
     private let onCheckPhone: () -> Void
     private let onOpenLog: () -> Void
     private let onAbout: () -> Void
+    private let onCheckUpdate: () -> Void
 
     init(onChange: @escaping () -> Void, onCheckPhone: @escaping () -> Void,
-         onOpenLog: @escaping () -> Void, onAbout: @escaping () -> Void) {
+         onOpenLog: @escaping () -> Void, onAbout: @escaping () -> Void,
+         onCheckUpdate: @escaping () -> Void) {
         self.onChange = onChange
         self.onCheckPhone = onCheckPhone
         self.onOpenLog = onOpenLog
         self.onAbout = onAbout
+        self.onCheckUpdate = onCheckUpdate
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
                          styleMask: [.titled, .closable, .resizable],
                          backing: .buffered, defer: false)
@@ -766,6 +818,11 @@ final class SettingsWindowController: NSWindowController {
         logBtn.bezelStyle = .rounded
         let aboutBtn = NSButton(title: "Показать…", target: self, action: #selector(aboutAction))
         aboutBtn.bezelStyle = .rounded
+        let updateBtn = NSButton(title: "Проверить", target: self, action: #selector(checkUpdateAction))
+        updateBtn.bezelStyle = .rounded
+        let verLabel = NSTextField(labelWithString: appVersion())
+        verLabel.font = .systemFont(ofSize: 13)
+        verLabel.textColor = .secondaryLabelColor
 
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
@@ -857,8 +914,10 @@ final class SettingsWindowController: NSWindowController {
         addRow(row("Запускать при входе в систему", nil, loginSwitch))
 
         addHeader("Программа")
+        addRow(row("Версия", nil, verLabel))
+        addRow(row("Обновления", "Проверить новую версию на GitHub.", updateBtn))
         addRow(row("Журнал работы", "Что делал страж.", logBtn))
-        addRow(row("О программе", "Версия и как устроено.", aboutBtn))
+        addRow(row("О программе", "Как устроено.", aboutBtn))
 
         // контент в прокрутке — не обрежется на невысоком экране
         let doc = FlippedView()
@@ -947,6 +1006,7 @@ final class SettingsWindowController: NSWindowController {
     @objc private func checkPhone() { onCheckPhone() }
     @objc private func openLogAction() { onOpenLog() }
     @objc private func aboutAction() { onAbout() }
+    @objc private func checkUpdateAction() { onCheckUpdate() }
 
     // --- действия ---
     @objc private func targetChanged(_ s: NSTextField) {
