@@ -758,8 +758,11 @@ final class StepperPill: NSView {
 
     override func viewDidChangeEffectiveAppearance() { applyColors() }
     private func applyColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let bg = dark ? NSColor(white: 0x2E / 255.0, alpha: 1)   // как фон списка «Режим»
+                      : NSColor(white: 0xE9 / 255.0, alpha: 1)
+        layer?.backgroundColor = bg.cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.controlColor.cgColor
             layer?.borderColor = NSColor.separatorColor.cgColor
         }
     }
