@@ -105,54 +105,18 @@ func log(_ msg: String) {
 }
 
 let batteryInfoText = """
-Расход батареи — честно, по фактам.
+Главный расход — сам хотспот: iPhone работает модемом и роутером сразу, \
+≈ 8–20% заряда в час (оценки пользователей, не Apple). От программы не зависит.
 
-ГЛАВНОЕ: сам факт раздачи
-Когда Mac сидит на хотспоте, iPhone работает одновременно сотовым модемом и \
-Wi-Fi-роутером — это и есть основной расход. По оценкам пользователей (НЕ \
-официальные данные Apple) это примерно 8–20% заряда iPhone в час: зависит от \
-модели, объёма трафика и силы сотового сигнала (слабый сигнал = больше). Столько \
-же тратит и обычное ручное подключение — от этой программы не зависит.
+Что добавляют настройки:
 
-ЧТО В НАСТРОЙКАХ НА ЧТО ВЛИЯЕТ
+• Режим «Всегда держать телефон» — больше всего (iPhone дольше раздаёт).
+• Keep-alive — iPhone садится чуть быстрее, зато связь надёжнее.
+• Фоновый поиск телефона — постоянный Bluetooth-скан, небольшой расход Mac; \
+выкл — экономнее.
+• Интервал, таймаут, попытки, уведомления — незначительно.
 
-• Режим переключения
-   – Мягко (только если нет другой сети): минимум расхода — телефон в деле, только \
-когда других сетей нет.
-   – Если у Wi-Fi пропал интернет: промежуточный.
-   – Агрессивно (всегда держать телефон): максимум — Mac остаётся на сотовом \
-хотспоте даже при доступном Wi-Fi, то есть iPhone дольше в режиме раздачи, плюс \
-чаще попытки переподключения.
-
-• Keep-alive (пинг телефона)
-   Держит соединение активным, чтобы iPhone не усыплял раздачу по простою: связь \
-надёжнее, но телефон садится чуть быстрее. Без него простаивающий хотспот тратит \
-меньше (но выше шанс обрыва по простою). На батарею Mac — пренебрежимо.
-
-• Искать телефон в фоне постоянно
-   Постоянное Bluetooth-сканирование — по исследованиям одна из самых «дорогих» \
-радиоопераций (≈40–200 мВт у телефонов/носимых). Для Mac с его аккумулятором это \
-небольшой, но постоянный расход; на iPhone — незначительный. Экономнее держать \
-ВЫКЛ: тогда Bluetooth включается только в момент переподключения. Включай, если \
-важна мгновенная реакция на обрыв.
-
-• Как часто проверять связь
-   Короткий интервал — чуть чаще просыпается проверка/пинг. Для Mac это копейки; \
-заметнее лишь то, как часто при этом идёт keep-alive-пинг.
-
-• Таймаут и число попыток пробуждения
-   Работают только в момент обрыва — несколько коротких Bluetooth-запросов. На \
-общий расход влияют пренебрежимо.
-
-• Уведомления, автозапуск — на батарею практически не влияют.
-
-КОРОТКО
-Дешевле всего: мягкий режим + фоновый поиск выключен (keep-alive по желанию).
-Дороже всего: агрессивный режим + постоянный фоновый поиск.
-
-Источники: оценки разряда iPhone — отчёты пользователей (Apple Community, \
-MacRumors, travel-гайды), не Apple; стоимость Bluetooth-сканирования — \
-рецензируемые исследования энергопотребления BLE.
+Дешевле всего: мягкий режим + фоновый поиск выключен.
 """
 
 func appVersion() -> String {
@@ -741,6 +705,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// Перевёрнутая вью, чтобы контент в NSScrollView начинался сверху.
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
+/// Аккуратный степпер-«пилюля»: [ −  значение  + ] в скруглённой подложке.
+final class StepperPill: NSView {
+    private let minV, maxV, stepV: Int
+    private let suffix: String
+    private let onChange: (Int) -> Void
+    private let valueField = NSTextField(labelWithString: "")
+    private var minusBtn: NSButton!
+    private var plusBtn: NSButton!
+    private(set) var value: Int
+
+    var isEnabled: Bool = true { didSet { refresh() } }
+
+    init(value: Int, min: Int, max: Int, step: Int, suffix: String, onChange: @escaping (Int) -> Void) {
+        self.minV = min; self.maxV = max; self.stepV = step
+        self.suffix = suffix; self.onChange = onChange
+        self.value = Swift.min(max, Swift.max(min, value))
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.3).cgColor
+
+        valueField.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        valueField.alignment = .center
+        valueField.isBezeled = false
+        valueField.drawsBackground = false
+        valueField.isEditable = false
+        valueField.translatesAutoresizingMaskIntoConstraints = false
+
+        minusBtn = makeBtn("minus", #selector(dec))
+        plusBtn = makeBtn("plus", #selector(inc))
+
+        let stack = NSStackView(views: [minusBtn, valueField, plusBtn])
+        stack.orientation = .horizontal
+        stack.spacing = 0
+        stack.alignment = .centerY
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heightAnchor.constraint(equalToConstant: 28),
+            valueField.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
+        ])
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func makeBtn(_ sym: String, _ sel: Selector) -> NSButton {
+        let b = NSButton()
+        b.isBordered = false
+        b.bezelStyle = .regularSquare
+        b.imagePosition = .imageOnly
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        b.image = NSImage(systemSymbolName: sym, accessibilityDescription: sym)?.withSymbolConfiguration(cfg)
+        b.contentTintColor = .secondaryLabelColor
+        b.target = self; b.action = sel
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        return b
+    }
+
+    private func display() -> String { suffix.isEmpty ? "\(value)" : "\(value) \(suffix)" }
+    private func refresh() {
+        valueField.stringValue = display()
+        minusBtn.isEnabled = isEnabled && value > minV
+        plusBtn.isEnabled = isEnabled && value < maxV
+        valueField.textColor = isEnabled ? .labelColor : .tertiaryLabelColor
+    }
+    @objc private func dec() { setValue(value - stepV) }
+    @objc private func inc() { setValue(value + stepV) }
+    private func setValue(_ v: Int) {
+        let nv = Swift.min(maxV, Swift.max(minV, v))
+        let changed = nv != value
+        value = nv
+        refresh()
+        if changed { onChange(nv) }
+    }
+}
+
 final class SettingsWindowController: NSWindowController {
     private let onChange: () -> Void
     private let onCheckPhone: () -> Void
@@ -809,15 +855,6 @@ final class SettingsWindowController: NSWindowController {
         r.edgeInsets = NSEdgeInsets(top: 11, left: 2, bottom: 11, right: 2)
         return r
     }
-    private func stepperBox(_ stepper: NSStepper, _ valueLabel: NSTextField) -> NSView {
-        valueLabel.alignment = .right
-        valueLabel.font = .systemFont(ofSize: 13)
-        valueLabel.textColor = .secondaryLabelColor
-        valueLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
-        let box = NSStackView(views: [valueLabel, stepper])
-        box.spacing = 6; box.alignment = .centerY
-        return box
-    }
     private func makeSwitch(_ on: Bool, _ action: Selector) -> NSSwitch {
         let sw = NSSwitch()
         sw.state = on ? .on : .off
@@ -825,9 +862,8 @@ final class SettingsWindowController: NSWindowController {
         return sw
     }
 
-    private var deadSecLabel: NSTextField!
     private var modePopup: NSPopUpButton!
-    private var deadSecStepper: NSStepper!
+    private var deadSecPill: StepperPill!
 
     private func buildUI() {
         guard let win = window else { return }
@@ -860,24 +896,19 @@ final class SettingsWindowController: NSWindowController {
         modePopup.selectItem(at: S.mode.rawValue)
         modePopup.target = self; modePopup.action = #selector(modeChanged(_:))
 
-        deadSecStepper = NSStepper()
-        deadSecStepper.minValue = 5; deadSecStepper.maxValue = 300; deadSecStepper.increment = 5
-        deadSecStepper.integerValue = S.deadInternetSeconds
-        deadSecStepper.target = self; deadSecStepper.action = #selector(deadSecChanged(_:))
-        deadSecLabel = NSTextField(labelWithString: "\(S.deadInternetSeconds) с")
-
+        deadSecPill = StepperPill(value: S.deadInternetSeconds, min: 5, max: 300, step: 5, suffix: "с") { [weak self] v in
+            S.deadInternetSeconds = v; self?.onChange()
+        }
         keepAliveSwitch = makeSwitch(S.keepAlive, #selector(keepAliveChanged(_:)))
-        tickStepper = NSStepper(); tickStepper.minValue = 1; tickStepper.maxValue = 30; tickStepper.integerValue = S.tickSeconds
-        tickStepper.target = self; tickStepper.action = #selector(tickChanged(_:))
-        tickLabel = NSTextField(labelWithString: "\(S.tickSeconds) с")
-
-        wakeTimeoutStepper = NSStepper(); wakeTimeoutStepper.minValue = 5; wakeTimeoutStepper.maxValue = 60; wakeTimeoutStepper.increment = 5
-        wakeTimeoutStepper.integerValue = S.wakeTimeout
-        wakeTimeoutStepper.target = self; wakeTimeoutStepper.action = #selector(wakeTimeoutChanged(_:))
-        wakeTimeoutLabel = NSTextField(labelWithString: "\(S.wakeTimeout) с")
-        wakeAttemptsStepper = NSStepper(); wakeAttemptsStepper.minValue = 1; wakeAttemptsStepper.maxValue = 5; wakeAttemptsStepper.integerValue = S.wakeAttempts
-        wakeAttemptsStepper.target = self; wakeAttemptsStepper.action = #selector(wakeAttemptsChanged(_:))
-        wakeAttemptsLabel = NSTextField(labelWithString: "\(S.wakeAttempts)")
+        let tickPill = StepperPill(value: S.tickSeconds, min: 1, max: 30, step: 1, suffix: "с") { [weak self] v in
+            S.tickSeconds = v; self?.onChange()
+        }
+        let wakeTimeoutPill = StepperPill(value: S.wakeTimeout, min: 5, max: 60, step: 5, suffix: "с") { [weak self] v in
+            S.wakeTimeout = v; self?.onChange()
+        }
+        let wakeAttemptsPill = StepperPill(value: S.wakeAttempts, min: 1, max: 5, step: 1, suffix: "") { [weak self] v in
+            S.wakeAttempts = v; self?.onChange()
+        }
         persistentSwitch = makeSwitch(S.persistentScan, #selector(persistentChanged(_:)))
 
         notifySwitch = makeSwitch(S.notify, #selector(notifyChanged(_:)))
@@ -911,24 +942,21 @@ final class SettingsWindowController: NSWindowController {
             prev = v; sectionHasRow = true
         }
 
-        addHeader("Батарея", first: true)
-        addRow(row("🔋 Влияние на батарею", "iPhone ≈ 8–20%/час — оценки пользователей, не Apple.", battBtn))
-
-        addHeader("Телефон")
+        addHeader("Телефон", first: true)
         addRow(row("Имя iPhone", "Имя из списка Bluetooth.", targetField))
         addRow(row("Проверить телефон", "Найти iPhone по Bluetooth.", checkBtn))
 
         addHeader("Когда переподключаться")
         addRow(row("Режим", "🔋 «Всегда» тратит больше всего.", modePopup))
-        addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", stepperBox(deadSecStepper, deadSecLabel)))
+        addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", deadSecPill))
 
         addHeader("Удержание связи")
         addRow(row("Keep-alive", "🔋 iPhone сядет чуть быстрее, зато связь надёжнее.", keepAliveSwitch))
-        addRow(row("Проверять связь каждые", nil, stepperBox(tickStepper, tickLabel)))
+        addRow(row("Проверять связь каждые", nil, tickPill))
 
         addHeader("Переподключение")
-        addRow(row("Ждать ответ телефона", "Предел ожидания по Bluetooth.", stepperBox(wakeTimeoutStepper, wakeTimeoutLabel)))
-        addRow(row("Попыток пробуждения", nil, stepperBox(wakeAttemptsStepper, wakeAttemptsLabel)))
+        addRow(row("Ждать ответ телефона", "Предел ожидания по Bluetooth.", wakeTimeoutPill))
+        addRow(row("Попыток пробуждения", nil, wakeAttemptsPill))
         addRow(row("Искать телефон в фоне", "🔋 Ловит обрыв быстрее, но тратит батарею Mac.", persistentSwitch))
 
         addHeader("Прочее")
@@ -940,6 +968,7 @@ final class SettingsWindowController: NSWindowController {
         addRow(row("Обновления", "Проверить новую версию на GitHub.", updateBtn))
         addRow(row("Журнал работы", "Что делал страж.", logBtn))
         addRow(row("О программе", "Как устроено.", aboutBtn))
+        addRow(row("Влияние на батарею", "Что тратит хотспот.", battBtn))
 
         // контент в прокрутке — не обрежется на невысоком экране
         let doc = FlippedView()
@@ -983,20 +1012,12 @@ final class SettingsWindowController: NSWindowController {
 
     private var targetField: NSTextField!
     private var keepAliveSwitch: NSSwitch!
-    private var tickStepper: NSStepper!
-    private var tickLabel: NSTextField!
-    private var wakeTimeoutStepper: NSStepper!
-    private var wakeTimeoutLabel: NSTextField!
-    private var wakeAttemptsStepper: NSStepper!
-    private var wakeAttemptsLabel: NSTextField!
     private var persistentSwitch: NSSwitch!
     private var notifySwitch: NSSwitch!
     private var loginSwitch: NSSwitch!
 
     private func updateDeadSecEnabled() {
-        let on = (S.mode == .deadInternet)
-        deadSecStepper.isEnabled = on
-        deadSecLabel.textColor = on ? .labelColor : .secondaryLabelColor
+        deadSecPill.isEnabled = (S.mode == .deadInternet)
     }
 
     @objc private func showBatteryInfo() {
@@ -1040,11 +1061,7 @@ final class SettingsWindowController: NSWindowController {
         S.mode = SwitchMode(rawValue: s.indexOfSelectedItem) ?? .onlyNoNetwork
         updateDeadSecEnabled(); onChange()
     }
-    @objc private func deadSecChanged(_ s: NSStepper) { S.deadInternetSeconds = s.integerValue; deadSecLabel.stringValue = "\(s.integerValue) с"; onChange() }
     @objc private func keepAliveChanged(_ s: NSSwitch) { S.keepAlive = (s.state == .on); onChange() }
-    @objc private func tickChanged(_ s: NSStepper) { S.tickSeconds = s.integerValue; tickLabel.stringValue = "\(s.integerValue) с"; onChange() }
-    @objc private func wakeTimeoutChanged(_ s: NSStepper) { S.wakeTimeout = s.integerValue; wakeTimeoutLabel.stringValue = "\(s.integerValue) с"; onChange() }
-    @objc private func wakeAttemptsChanged(_ s: NSStepper) { S.wakeAttempts = s.integerValue; wakeAttemptsLabel.stringValue = "\(s.integerValue)"; onChange() }
     @objc private func persistentChanged(_ s: NSSwitch) { S.persistentScan = (s.state == .on); onChange() }
     @objc private func notifyChanged(_ s: NSSwitch) { S.notify = (s.state == .on); onChange() }
     @objc private func loginChanged(_ s: NSSwitch) { setLoginEnabled(s.state == .on); onChange() }
