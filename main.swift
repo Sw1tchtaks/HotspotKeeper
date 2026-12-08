@@ -14,7 +14,6 @@ import Foundation
 
 let kHotspotPrefix = "172.20.10."       // подсеть Личного хотспота iPhone
 let kGateway = "172.20.10.1"            // шлюз хотспота
-let kKnownWifiGrace: TimeInterval = 5   // ждать автоподключения к знакомой Wi-Fi перед хотспотом (замер: ~1–2.5с)
 let kBundleID = "com.shiniru.hotspotkeeper"
 let kDefaultDevice = "ShiniruPhone"
 let kRepo = "Sw1tchtaks/HotspotKeeper"   // для проверки обновлений
@@ -46,6 +45,7 @@ enum S {
             "tickSeconds": 3,
             "wakeTimeout": 25,
             "wakeAttempts": 3,
+            "knownWifiGrace": 3,
             "persistentScan": false,
             "notify": true,
         ])
@@ -64,6 +64,7 @@ enum S {
     static var tickSeconds: Int { get { min(30, max(1, d.integer(forKey: "tickSeconds"))) } set { d.set(newValue, forKey: "tickSeconds") } }
     static var wakeTimeout: Int { get { min(60, max(5, d.integer(forKey: "wakeTimeout"))) } set { d.set(newValue, forKey: "wakeTimeout") } }
     static var wakeAttempts: Int { get { min(5, max(1, d.integer(forKey: "wakeAttempts"))) } set { d.set(newValue, forKey: "wakeAttempts") } }
+    static var knownWifiGrace: Int { get { min(30, max(0, d.integer(forKey: "knownWifiGrace"))) } set { d.set(newValue, forKey: "knownWifiGrace") } }
     static var persistentScan: Bool { get { d.bool(forKey: "persistentScan") } set { d.set(newValue, forKey: "persistentScan") } }
     static var notify: Bool { get { d.bool(forKey: "notify") } set { d.set(newValue, forKey: "notify") } }
 }
@@ -427,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Полностью нет сети: даём macOS шанс подключиться к знакомой Wi-Fi перед хотспотом.
     private func knownWifiGracePassed() -> Bool {
         if noNetworkSince == nil { noNetworkSince = Date() }
-        return Date().timeIntervalSince(noNetworkSince ?? Date()) >= kKnownWifiGrace
+        return Date().timeIntervalSince(noNetworkSince ?? Date()) >= Double(S.knownWifiGrace)
     }
     private func graceDetail() -> String {
         let w = Int(Date().timeIntervalSince(noNetworkSince ?? Date()))
@@ -927,6 +928,9 @@ final class SettingsWindowController: NSWindowController {
         deadSecPill = StepperPill(value: S.deadInternetSeconds, min: 5, max: 300, step: 5, suffix: "с") { [weak self] v in
             S.deadInternetSeconds = v; self?.onChange()
         }
+        let graceWifiPill = StepperPill(value: S.knownWifiGrace, min: 0, max: 30, step: 1, suffix: "с") { [weak self] v in
+            S.knownWifiGrace = v; self?.onChange()
+        }
         keepAliveSwitch = makeSwitch(S.keepAlive, #selector(keepAliveChanged(_:)))
         let tickPill = StepperPill(value: S.tickSeconds, min: 1, max: 30, step: 1, suffix: "с") { [weak self] v in
             S.tickSeconds = v; self?.onChange()
@@ -976,6 +980,7 @@ final class SettingsWindowController: NSWindowController {
 
         addHeader("Когда переподключаться")
         addRow(row("Режим", "🔋 «Всегда» — больше всего расхода.", modePopup))
+        addRow(row("Ждать знакомую Wi-Fi", "Дать Mac подключиться к Wi-Fi перед хотспотом.", graceWifiPill))
         addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", deadSecPill))
 
         addHeader("Удержание связи")
