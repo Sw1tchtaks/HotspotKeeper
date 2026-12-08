@@ -14,7 +14,7 @@ import Foundation
 
 let kHotspotPrefix = "172.20.10."       // подсеть Личного хотспота iPhone
 let kGateway = "172.20.10.1"            // шлюз хотспота
-let kKnownWifiGrace: TimeInterval = 12  // ждать автоподключения к знакомой Wi-Fi перед хотспотом
+let kKnownWifiGrace: TimeInterval = 5   // ждать автоподключения к знакомой Wi-Fi перед хотспотом (замер: ~1–2.5с)
 let kBundleID = "com.shiniru.hotspotkeeper"
 let kDefaultDevice = "ShiniruPhone"
 let kRepo = "Sw1tchtaks/HotspotKeeper"   // для проверки обновлений
