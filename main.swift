@@ -893,6 +893,7 @@ final class SettingsWindowController: NSWindowController {
 
     private var modePopup: NSPopUpButton!
     private var deadSecPill: StepperPill!
+    private var deadSecRow: NSView!
 
     private func buildUI() {
         guard let win = window else { return }
@@ -981,7 +982,8 @@ final class SettingsWindowController: NSWindowController {
         addHeader("Когда переподключаться")
         addRow(row("Режим", "🔋 «Всегда» — больше всего расхода.", modePopup))
         addRow(row("Ждать знакомую Wi-Fi", "Дать Mac подключиться к Wi-Fi перед хотспотом.", graceWifiPill))
-        addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", deadSecPill))
+        deadSecRow = row("Ждать без интернета", "Только для режима «Wi-Fi без интернета».", deadSecPill)
+        addRow(deadSecRow)
 
         addHeader("Удержание связи")
         addRow(row("Keep-alive", "🔋 iPhone сядет чуть быстрее, зато связь надёжнее.", keepAliveSwitch))
@@ -1050,7 +1052,9 @@ final class SettingsWindowController: NSWindowController {
     private var loginSwitch: NSSwitch!
 
     private func updateDeadSecEnabled() {
-        deadSecPill.isEnabled = (S.mode == .deadInternet)
+        let on = (S.mode == .deadInternet)
+        deadSecPill.isEnabled = on
+        deadSecRow?.alphaValue = on ? 1.0 : 0.4
     }
 
     @objc private func showBatteryInfo() {
