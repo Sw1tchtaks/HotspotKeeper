@@ -270,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastDetail = ""
 
     private var armed = false
+    private var wifiOffTicks = 0   // дебаунс ручного выключения Wi-Fi
     private var wakeBridge: HotspotBridge?
     private var monitorBridge: HotspotBridge?
     private var phoneNearby = false
@@ -387,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hot {
             // мы на хотспоте
             if state != .active { log("на хотспоте — страж взведён") }
-            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil
+            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil; wifiOffTicks = 0
             if S.keepAlive { _ = pingGateway() }
             detail = "держу \(S.targetDevice)"
             pushUI(detail); return
@@ -396,15 +397,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // мы НЕ на хотспоте
 
         // Ручное отключение: пользователь сам выключил Wi-Fi → не переподключаем
-        // и разоружаемся. Взведёмся снова, только когда он сам подключится к хотспоту.
+        // и разоружаемся. Сон по крышке Wi-Fi не выключает (питание остаётся «on»),
+        // поэтому пробуждение с подъёмом раздачи работает как раньше. Разоружаемся
+        // только при УСТОЙЧИВОМ выключении (дебаунс), чтобы миг при пробуждении не считался ручным.
         if !wifiPowerOn(iface) {
-            if armed { log("Wi-Fi выключен вручную — ты отключился сам, не переподключаю") }
-            armed = false
+            wifiOffTicks += 1
+            if wifiOffTicks >= 2, armed {
+                log("Wi-Fi выключен вручную — ты отключился сам, не переподключаю")
+                armed = false
+            }
             deadInternetSince = nil
             state = .waiting
             pushUI("Wi-Fi выключен — не мешаю")
             return
         }
+        wifiOffTicks = 0
 
         guard armed else {
             state = .waiting
