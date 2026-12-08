@@ -14,6 +14,7 @@ import Foundation
 
 let kHotspotPrefix = "172.20.10."       // подсеть Личного хотспота iPhone
 let kGateway = "172.20.10.1"            // шлюз хотспота
+let kKnownWifiGrace: TimeInterval = 12  // ждать автоподключения к знакомой Wi-Fi перед хотспотом
 let kBundleID = "com.shiniru.hotspotkeeper"
 let kDefaultDevice = "ShiniruPhone"
 let kRepo = "Sw1tchtaks/HotspotKeeper"   // для проверки обновлений
@@ -242,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastReconnectAttempt: Date?
     private var reconnectFails = 0
     private var deadInternetSince: Date?
+    private var noNetworkSince: Date?    // с какого момента вообще нет сети (грейс для знакомой Wi-Fi)
 
     private var settingsWC: SettingsWindowController?
 
@@ -352,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hot {
             // мы на хотспоте
             if state != .active { log("на хотспоте — страж взведён") }
-            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil; wifiOffTicks = 0
+            state = .active; armed = true; reconnectFails = 0; deadInternetSince = nil; wifiOffTicks = 0; noNetworkSince = nil
             if S.keepAlive { _ = pingGateway() }
             detail = "держу \(S.targetDevice)"
             pushUI(detail); return
@@ -371,6 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 armed = false
             }
             deadInternetSince = nil
+            noNetworkSince = nil
             state = .waiting
             pushUI("Wi-Fi выключен — не мешаю")
             return
@@ -386,12 +389,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var shouldReconnect = false
         switch mode {
         case .aggressive:
-            shouldReconnect = true
+            shouldReconnect = true   // «Всегда» — без паузы
         case .onlyNoNetwork:
-            if hasOtherNet { state = .paused; detail = "пауза (на другой сети)" }
-            else { shouldReconnect = true }
+            if hasOtherNet { noNetworkSince = nil; state = .paused; detail = "пауза (на другой сети)" }
+            else if knownWifiGracePassed() { shouldReconnect = true }
+            else { state = .waiting; detail = graceDetail() }
         case .deadInternet:
             if hasOtherNet {
+                noNetworkSince = nil
                 if hasInternet() {
                     deadInternetSince = nil
                     state = .paused; detail = "пауза (есть интернет)"
@@ -401,7 +406,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if dead >= Double(S.deadInternetSeconds) { shouldReconnect = true }
                     else { detail = "сеть без интернета (\(Int(dead))с)…" }
                 }
-            } else { shouldReconnect = true }
+            } else if knownWifiGracePassed() { shouldReconnect = true }
+            else { state = .waiting; detail = graceDetail() }
         }
 
         if shouldReconnect {
@@ -416,6 +422,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         pushUI(detail.isEmpty ? "ожидание" : detail)
+    }
+
+    // Полностью нет сети: даём macOS шанс подключиться к знакомой Wi-Fi перед хотспотом.
+    private func knownWifiGracePassed() -> Bool {
+        if noNetworkSince == nil { noNetworkSince = Date() }
+        return Date().timeIntervalSince(noNetworkSince ?? Date()) >= kKnownWifiGrace
+    }
+    private func graceDetail() -> String {
+        let w = Int(Date().timeIntervalSince(noNetworkSince ?? Date()))
+        return "жду Wi-Fi (\(max(0, w))с)…"
     }
 
     // MARK: Переподключение
