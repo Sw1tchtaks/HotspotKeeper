@@ -110,13 +110,13 @@ let batteryInfoText = """
 
 Что добавляют настройки:
 
-• Режим «Всегда держать телефон» — больше всего (iPhone дольше раздаёт).
+• Режим «Всегда» — больше всего (iPhone дольше раздаёт).
 • Keep-alive — iPhone садится чуть быстрее, зато связь надёжнее.
 • Фоновый поиск телефона — постоянный Bluetooth-скан, небольшой расход Mac; \
 выкл — экономнее.
 • Интервал, таймаут, попытки, уведомления — незначительно.
 
-Дешевле всего: мягкий режим + фоновый поиск выключен.
+Дешевле всего: «Нет другой сети» + фоновый поиск выключен.
 """
 
 func appVersion() -> String {
@@ -683,8 +683,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         переподключает сам — по Bluetooth будит iPhone (системный Instant Hotspot API), \
         получает SSID и пароль и подключается.
 
-        Настрой поведение в «Настройки…»: когда переподключаться (мягко / при пропаже \
-        интернета / агрессивно), keep-alive, таймауты, фоновый поиск, автозапуск, уведомления.
+        Настрой поведение в «Настройки…»: когда переподключаться, keep-alive, \
+        таймауты, фоновый поиск, автозапуск, уведомления.
 
         Если выключишь Wi-Fi сам — страж считает это ручным отключением и не \
         переподключает, пока ты снова не подключишься к хотспоту вручную.
@@ -724,8 +724,9 @@ final class StepperPill: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.3).cgColor
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 1
+        applyColors()
 
         valueField.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         valueField.alignment = .center
@@ -754,6 +755,14 @@ final class StepperPill: NSView {
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() { applyColors() }
+    private func applyColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlColor.cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
 
     private func makeBtn(_ sym: String, _ sel: Selector) -> NSButton {
         let b = NSButton()
@@ -889,9 +898,9 @@ final class SettingsWindowController: NSWindowController {
 
         modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
         modePopup.addItems(withTitles: [
-            "Только если нет другой сети",
-            "Если у Wi-Fi пропал интернет",
-            "Всегда держать телефон",
+            "Нет другой сети",
+            "Wi-Fi без интернета",
+            "Всегда",
         ])
         modePopup.selectItem(at: S.mode.rawValue)
         modePopup.target = self; modePopup.action = #selector(modeChanged(_:))
@@ -947,7 +956,7 @@ final class SettingsWindowController: NSWindowController {
         addRow(row("Проверить телефон", "Найти iPhone по Bluetooth.", checkBtn))
 
         addHeader("Когда переподключаться")
-        addRow(row("Режим", "🔋 «Всегда» тратит больше всего.", modePopup))
+        addRow(row("Режим", "🔋 «Всегда» — больше всего расхода.", modePopup))
         addRow(row("Ждать без интернета", "Задержка перед уходом на телефон.", deadSecPill))
 
         addHeader("Удержание связи")
