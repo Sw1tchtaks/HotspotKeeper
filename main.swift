@@ -239,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var armed = false
     private var sleepWifiOff = false   // мы выключили Wi-Fi на время сна (чтобы телефон погасил раздачу)
+    private var sleepTicks = 0         // счётчик тиков во сне (страховка от зависшего флага)
     private var wifiOffTicks = 0   // дебаунс ручного выключения Wi-Fi
     private var wakeBridge: HotspotBridge?
     private var monitorBridge: HotspotBridge?
@@ -344,6 +345,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Основной цикл
     private func tick() {
         if !S.enabled { if state != .stopped { state = .stopped; pushUI("выключен") }; return }
+
+        // Во сне (мы выключили Wi-Fi) — НИЧЕГО не делаем: не будим и не держим хотспот,
+        // даже если DarkWake/Power Nap снова включит Wi-Fi. Снимет флаг didWake при пробуждении.
+        if sleepWifiOff {
+            sleepTicks += 1
+            if sleepTicks >= 4 { onDidWake() }   // идут тики — значит, не спим: сон отменился, восстановим
+            return
+        }
+
         if state == .stopped { state = .waiting }
 
         if state == .reconnecting {
@@ -376,11 +386,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // поэтому пробуждение с подъёмом раздачи работает как раньше. Разоружаемся
         // только при УСТОЙЧИВОМ выключении (дебаунс), чтобы миг при пробуждении не считался ручным.
         if !wifiPowerOn(iface) {
-            if sleepWifiOff {   // это мы выключили на время сна — не считаем ручным
-                state = .waiting
-                pushUI("сон — Wi-Fi выключен")
-                return
-            }
             wifiOffTicks += 1
             if wifiOffTicks >= 2, armed {
                 log("Wi-Fi выключен вручную — ты отключился сам, не переподключаю")
@@ -672,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("уход в сон — отпускаю телефон (выключаю Wi-Fi)")
             shell("/usr/sbin/networksetup", ["-setairportpower", iface, "off"], timeout: 6)
             sleepWifiOff = true
+            sleepTicks = 0
         }
     }
     @objc private func onDidWake() {
