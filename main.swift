@@ -247,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastDetail = ""
 
     private var armed = false
+    private var sleepWifiOff = false   // мы выключили Wi-Fi на время сна (чтобы телефон погасил раздачу)
     private var wifiOffTicks = 0   // дебаунс ручного выключения Wi-Fi
     private var wakeBridge: HotspotBridge?
     private var monitorBridge: HotspotBridge?
@@ -283,6 +284,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         applyMonitoring()
         startTimer()
+
+        // Сон/пробуждение: перед сном отпускаем телефон (выключаем Wi-Fi), после — включаем.
+        let wsnc = NSWorkspace.shared.notificationCenter
+        wsnc.addObserver(self, selector: #selector(onWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        wsnc.addObserver(self, selector: #selector(onDidWake), name: NSWorkspace.didWakeNotification, object: nil)
 
         if CommandLine.arguments.contains("--open-settings") {
             DispatchQueue.main.async { [weak self] in self?.openSettings() }
@@ -388,6 +394,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // поэтому пробуждение с подъёмом раздачи работает как раньше. Разоружаемся
         // только при УСТОЙЧИВОМ выключении (дебаунс), чтобы миг при пробуждении не считался ручным.
         if !wifiPowerOn(iface) {
+            if sleepWifiOff {   // это мы выключили на время сна — не считаем ручным
+                state = .waiting
+                pushUI("сон — Wi-Fi выключен")
+                return
+            }
             wifiOffTicks += 1
             if wifiOffTicks >= 2, armed {
                 log("Wi-Fi выключен вручную — ты отключился сам, не переподключаю")
@@ -668,6 +679,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openLog() { NSWorkspace.shared.open(logURL) }
+
+    // Перед сном: если мы на хотспоте — выключаем Wi-Fi, чтобы Mac перестал быть
+    // клиентом и iPhone погасил раздачу. При пробуждении включаем обратно.
+    @objc private func onWillSleep() {
+        guard S.enabled, !S.holdOnLidClosed else { return }
+        let hot = currentIP(iface)?.hasPrefix(kHotspotPrefix) ?? false
+        if hot && wifiPowerOn(iface) {
+            log("уход в сон — отпускаю телефон (выключаю Wi-Fi)")
+            shell("/usr/sbin/networksetup", ["-setairportpower", iface, "off"], timeout: 6)
+            sleepWifiOff = true
+        }
+    }
+    @objc private func onDidWake() {
+        guard sleepWifiOff else { return }
+        log("пробуждение — включаю Wi-Fi")
+        shell("/usr/sbin/networksetup", ["-setairportpower", iface, "on"], timeout: 6)
+        sleepWifiOff = false
+        lastReconnectAttempt = nil   // переподключиться без кулдауна
+        noNetworkSince = nil
+    }
 
     private func versionIsNewer(_ a: String, than b: String) -> Bool {
         let pa = a.split(separator: ".").map { Int($0) ?? 0 }
