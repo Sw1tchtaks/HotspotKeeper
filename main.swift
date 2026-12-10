@@ -152,15 +152,6 @@ func currentIP(_ iface: String) -> String? {
     return (r.status == 0 && !r.out.isEmpty) ? r.out : nil
 }
 
-// Закрыта ли крышка (clamshell). На десктопах ключа нет → считаем открытой.
-func lidClosed() -> Bool {
-    let r = shell("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "4"], timeout: 3)
-    for line in r.out.components(separatedBy: "\n") where line.contains("AppleClamshellState") {
-        return line.contains("Yes")
-    }
-    return false
-}
-
 func wifiPowerOn(_ iface: String) -> Bool {
     let r = shell("/usr/sbin/networksetup", ["-getairportpower", iface], timeout: 3)
     return r.out.lowercased().contains(": on")
@@ -361,15 +352,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 reconnectStartedAt = nil
                 state = .waiting
             } else { return }
-        }
-
-        // Крышка закрыта → не держим раздачу (keep-alive/reconnect на паузе),
-        // но остаёмся взведёнными: при открытии крышки раздача снова поднимется.
-        if !S.holdOnLidClosed && lidClosed() {
-            if state != .paused { log("крышка закрыта — не держу раздачу") }
-            state = .paused
-            pushUI("крышка закрыта — не держу")
-            return
         }
 
         let ip = currentIP(iface)
@@ -1039,7 +1021,7 @@ final class SettingsWindowController: NSWindowController {
 
         addHeader("Удержание связи")
         addRow(row("Keep-alive", "🔋 iPhone сядет чуть быстрее, зато связь надёжнее.", keepAliveSwitch))
-        addRow(row("Держать при закрытой крышке", "Иначе при закрытой крышке раздача отпускается.", holdLidSwitch))
+        addRow(row("Держать при закрытой крышке", "Иначе при уходе в сон раздача отпускается.", holdLidSwitch))
         addRow(row("Проверять связь каждые", nil, tickPill))
 
         addHeader("Переподключение")
