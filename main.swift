@@ -48,6 +48,7 @@ enum S {
             "knownWifiGrace": 3,
             "persistentScan": false,
             "notify": true,
+            "holdOnLidClosed": false,
         ])
     }
     static var enabled: Bool { get { d.bool(forKey: "enabled") } set { d.set(newValue, forKey: "enabled") } }
@@ -67,6 +68,7 @@ enum S {
     static var knownWifiGrace: Int { get { min(30, max(0, d.integer(forKey: "knownWifiGrace"))) } set { d.set(newValue, forKey: "knownWifiGrace") } }
     static var persistentScan: Bool { get { d.bool(forKey: "persistentScan") } set { d.set(newValue, forKey: "persistentScan") } }
     static var notify: Bool { get { d.bool(forKey: "notify") } set { d.set(newValue, forKey: "notify") } }
+    static var holdOnLidClosed: Bool { get { d.bool(forKey: "holdOnLidClosed") } set { d.set(newValue, forKey: "holdOnLidClosed") } }
 }
 
 // MARK: - Утилиты запуска процессов
@@ -148,6 +150,15 @@ func wifiInterface() -> String {
 func currentIP(_ iface: String) -> String? {
     let r = shell("/usr/sbin/ipconfig", ["getifaddr", iface], timeout: 2)
     return (r.status == 0 && !r.out.isEmpty) ? r.out : nil
+}
+
+// Закрыта ли крышка (clamshell). На десктопах ключа нет → считаем открытой.
+func lidClosed() -> Bool {
+    let r = shell("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "4"], timeout: 3)
+    for line in r.out.components(separatedBy: "\n") where line.contains("AppleClamshellState") {
+        return line.contains("Yes")
+    }
+    return false
 }
 
 func wifiPowerOn(_ iface: String) -> Bool {
@@ -346,6 +357,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else { return }
         }
 
+        // Крышка закрыта → не держим раздачу (keep-alive/reconnect на паузе),
+        // но остаёмся взведёнными: при открытии крышки раздача снова поднимется.
+        if !S.holdOnLidClosed && lidClosed() {
+            if state != .paused { log("крышка закрыта — не держу раздачу") }
+            state = .paused
+            pushUI("крышка закрыта — не держу")
+            return
+        }
+
         let ip = currentIP(iface)
         let hot = ip?.hasPrefix(kHotspotPrefix) ?? false
         let hasOtherNet = (ip != nil) && !hot
@@ -536,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .active:       return "Подключён к \(S.targetDevice)"
         case .reconnecting: return detail.isEmpty ? "Переподключаюсь…" : detail
         case .waiting:      return "Жду подключения к \(S.targetDevice)"
-        case .paused:       return "Пауза (на другой сети)"
+        case .paused:       return detail.isEmpty ? "Пауза" : detail
         case .stopped:      return "Выключено"
         }
     }
@@ -933,6 +953,7 @@ final class SettingsWindowController: NSWindowController {
             S.knownWifiGrace = v; self?.onChange()
         }
         keepAliveSwitch = makeSwitch(S.keepAlive, #selector(keepAliveChanged(_:)))
+        holdLidSwitch = makeSwitch(S.holdOnLidClosed, #selector(holdLidChanged(_:)))
         let tickPill = StepperPill(value: S.tickSeconds, min: 1, max: 30, step: 1, suffix: "с") { [weak self] v in
             S.tickSeconds = v; self?.onChange()
         }
@@ -987,6 +1008,7 @@ final class SettingsWindowController: NSWindowController {
 
         addHeader("Удержание связи")
         addRow(row("Keep-alive", "🔋 iPhone сядет чуть быстрее, зато связь надёжнее.", keepAliveSwitch))
+        addRow(row("Держать при закрытой крышке", "Иначе при закрытой крышке раздача отпускается.", holdLidSwitch))
         addRow(row("Проверять связь каждые", nil, tickPill))
 
         addHeader("Переподключение")
@@ -1047,6 +1069,7 @@ final class SettingsWindowController: NSWindowController {
 
     private var targetField: NSTextField!
     private var keepAliveSwitch: NSSwitch!
+    private var holdLidSwitch: NSSwitch!
     private var persistentSwitch: NSSwitch!
     private var notifySwitch: NSSwitch!
     private var loginSwitch: NSSwitch!
@@ -1099,6 +1122,7 @@ final class SettingsWindowController: NSWindowController {
         updateDeadSecEnabled(); onChange()
     }
     @objc private func keepAliveChanged(_ s: NSSwitch) { S.keepAlive = (s.state == .on); onChange() }
+    @objc private func holdLidChanged(_ s: NSSwitch) { S.holdOnLidClosed = (s.state == .on); onChange() }
     @objc private func persistentChanged(_ s: NSSwitch) { S.persistentScan = (s.state == .on); onChange() }
     @objc private func notifyChanged(_ s: NSSwitch) { S.notify = (s.state == .on); onChange() }
     @objc private func loginChanged(_ s: NSSwitch) { setLoginEnabled(s.state == .on); onChange() }
