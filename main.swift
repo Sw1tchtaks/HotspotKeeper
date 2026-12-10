@@ -666,8 +666,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // клиентом и iPhone погасил раздачу. При пробуждении включаем обратно.
     @objc private func onWillSleep() {
         guard S.enabled, !S.holdOnLidClosed else { return }
+        // Только если мы реально на хотспоте и подключились к нему сами (armed).
         let hot = currentIP(iface)?.hasPrefix(kHotspotPrefix) ?? false
-        if hot && wifiPowerOn(iface) {
+        if hot && armed && wifiPowerOn(iface) {
             log("уход в сон — отпускаю телефон (выключаю Wi-Fi)")
             shell("/usr/sbin/networksetup", ["-setairportpower", iface, "off"], timeout: 6)
             sleepWifiOff = true
