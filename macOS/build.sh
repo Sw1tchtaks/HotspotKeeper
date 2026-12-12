@@ -37,6 +37,8 @@ assemble() {   # $1 = путь к .app
 
 echo "→ Собираю .app в Result"
 assemble "$APP"
+rm -f "$RES/HotspotKeeper.zip"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$RES/HotspotKeeper.zip"
 
 echo "→ Устанавливаю в /Applications"
 assemble "$INSTALL"

@@ -35,6 +35,14 @@ enum SwitchMode: Int {
     case aggressive    = 2   // всегда держать телефон (даже поверх рабочей сети)
 }
 
+struct ReleaseInfo: Equatable {
+    let version: String
+    let page: URL
+    let zipURL: URL?
+}
+
+let kUpdateIntervals = [0, 1, 6, 24]
+
 enum S {
     static let d = UserDefaults.standard
     static func registerDefaults() {
@@ -51,6 +59,10 @@ enum S {
             "persistentScan": false,
             "notify": true,
             "holdOnLidClosed": false,
+            "updateCheckHours": 6,
+            "lastUpdateCheckAt": 0.0,
+            "notifiedUpdateVersion": "",
+            "justUpdatedToVersion": "",
         ])
     }
     static var enabled: Bool { get { d.bool(forKey: "enabled") } set { d.set(newValue, forKey: "enabled") } }
@@ -71,6 +83,10 @@ enum S {
     static var persistentScan: Bool { get { d.bool(forKey: "persistentScan") } set { d.set(newValue, forKey: "persistentScan") } }
     static var notify: Bool { get { d.bool(forKey: "notify") } set { d.set(newValue, forKey: "notify") } }
     static var holdOnLidClosed: Bool { get { d.bool(forKey: "holdOnLidClosed") } set { d.set(newValue, forKey: "holdOnLidClosed") } }
+    static var updateCheckHours: Int { get { max(0, d.integer(forKey: "updateCheckHours")) } set { d.set(newValue, forKey: "updateCheckHours") } }
+    static var lastUpdateCheckAt: Double { get { d.double(forKey: "lastUpdateCheckAt") } set { d.set(newValue, forKey: "lastUpdateCheckAt") } }
+    static var notifiedUpdateVersion: String { get { d.string(forKey: "notifiedUpdateVersion") ?? "" } set { d.set(newValue, forKey: "notifiedUpdateVersion") } }
+    static var justUpdatedToVersion: String { get { d.string(forKey: "justUpdatedToVersion") ?? "" } set { d.set(newValue, forKey: "justUpdatedToVersion") } }
 }
 
 // MARK: - Утилиты запуска процессов
@@ -253,6 +269,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var noNetworkSince: Date?    // с какого момента вообще нет сети (грейс для знакомой Wi-Fi)
 
     private var settingsWC: SettingsWindowController?
+    private var availableUpdate: ReleaseInfo?
+    private var isCheckingUpdate = false
+    private var isUpdating = false
+    private var updateProgressText = ""
+    private var updateTimer: Timer?
+    private var lastUpdateAttemptAt: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         S.registerDefaults()
@@ -272,12 +294,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let api = HotspotBridge.apiAvailable() ? "есть" : "НЕТ"
         log("HotspotKeeper \(appVersion()) запущен (интерфейс \(iface), цель \(S.targetDevice), API: \(api))")
 
+        if !S.justUpdatedToVersion.isEmpty {
+            let targetVer = S.justUpdatedToVersion
+            S.justUpdatedToVersion = ""
+            if targetVer == appVersion() {
+                log("успешно обновлено до версии \(targetVer)")
+                notifyUser("Обновлено до версии \(targetVer)")
+            }
+        }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageLeading
         refreshUI(state: state, detail: "запуск…")
 
         applyMonitoring()
         startTimer()
+        startUpdateTimer()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            self?.maybeCheckUpdatesInBackground()
+        }
 
         // Сон/пробуждение: перед сном отпускаем телефон (выключаем Wi-Fi), после — включаем.
         let wsnc = NSWorkspace.shared.notificationCenter
@@ -306,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if S.enabled, state == .stopped { worker.async { self.state = .waiting } }
         if !S.enabled { worker.async { self.state = .stopped } }
         refreshUI(state: state, detail: lastDetail)
+        maybeCheckUpdatesInBackground()
     }
 
     private func applyMonitoring() {
@@ -587,6 +623,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        if isUpdating {
+            let upd = NSMenuItem(title: updateProgressText.isEmpty ? "Обновляю…" : updateProgressText,
+                                 action: nil, keyEquivalent: "")
+            upd.isEnabled = false
+            if let img = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: "Обновление") {
+                img.isTemplate = true
+                upd.image = img
+            }
+            menu.addItem(upd)
+        } else if let upd = availableUpdate {
+            let title = upd.zipURL != nil
+                ? "Вышло обновление \(upd.version) — Обновить"
+                : "Вышло обновление \(upd.version) — Скачать…"
+            let item = NSMenuItem(title: title, action: #selector(installAvailableUpdate), keyEquivalent: "")
+            item.target = self
+            if let img = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: "Обновление") {
+                img.isTemplate = true
+                item.image = img
+            }
+            menu.addItem(item)
+        }
+
         let settingsItem = NSMenuItem(title: "Настройки", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
@@ -651,8 +709,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onCheckPhone: { [weak self] in self?.diagnoseDevices() },
                 onOpenLog: { [weak self] in self?.openLog() },
                 onAbout: { [weak self] in self?.showAbout() },
-                onCheckUpdate: { [weak self] in self?.checkForUpdate() })
+                onCheckUpdate: { [weak self] in self?.checkForUpdate(manual: true) },
+                onInstallUpdate: { [weak self] in self?.installAvailableUpdate() })
         }
+        settingsWC?.refreshUpdateUI(available: availableUpdate, checking: isCheckingUpdate,
+                                    updating: isUpdating, progress: updateProgressText)
         NSApp.activate(ignoringOtherApps: true)
         settingsWC?.showWindow(nil)
         settingsWC?.window?.makeKeyAndOrderFront(nil)
@@ -683,6 +744,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc private func onDidWake() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            self?.maybeCheckUpdatesInBackground()
+        }
         guard sleepWifiOff else { return }
         log("пробуждение — включаю Wi-Fi")
         shell("/usr/sbin/networksetup", ["-setairportpower", iface, "on"], timeout: 6)
@@ -704,44 +768,324 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Самый новый релиз для Mac. В репозитории лежат и релизы для iPad
     /// (теги ipad-v…), поэтому берём только теги вида v3.14.
-    private func newestMacRelease(_ list: [[String: Any]]) -> (version: String, page: URL)? {
-        var best: (version: String, page: URL)?
+    private func newestMacRelease(_ list: [[String: Any]]) -> ReleaseInfo? {
+        var best: ReleaseInfo?
         for r in list where r["draft"] as? Bool != true && r["prerelease"] as? Bool != true {
             guard let tag = r["tag_name"] as? String,
                   tag.range(of: #"^v\d+(\.\d+)*$"#, options: .regularExpression) != nil,
                   let page = (r["html_url"] as? String).flatMap({ URL(string: $0) }) else { continue }
             let v = String(tag.dropFirst())
-            if best == nil || versionIsNewer(v, than: best!.version) { best = (v, page) }
+            var zipURL: URL?
+            if let assets = r["assets"] as? [[String: Any]] {
+                for a in assets {
+                    guard let name = a["name"] as? String,
+                          let raw = a["browser_download_url"] as? String,
+                          let u = URL(string: raw) else { continue }
+                    let low = name.lowercased()
+                    if low == "hotspotkeeper.zip" { zipURL = u; break }
+                    if low.hasSuffix(".zip") && !low.contains("ipad") && zipURL == nil { zipURL = u }
+                }
+            }
+            if best == nil || versionIsNewer(v, than: best!.version) {
+                best = ReleaseInfo(version: v, page: page, zipURL: zipURL)
+            }
         }
         return best
     }
 
-    private func checkForUpdate() {
+    private func syncUpdateUI() {
+        refreshUI(state: state, detail: lastDetail)
+        settingsWC?.refreshUpdateUI(available: availableUpdate, checking: isCheckingUpdate,
+                                    updating: isUpdating, progress: updateProgressText)
+    }
+
+    private func startUpdateTimer() {
+        updateTimer?.invalidate()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            self?.maybeCheckUpdatesInBackground()
+        }
+    }
+
+    private func maybeCheckUpdatesInBackground() {
+        let hours = S.updateCheckHours
+        guard hours > 0, !isCheckingUpdate, !isUpdating else { return }
+        if let att = lastUpdateAttemptAt, Date().timeIntervalSince(att) < 10 * 60 { return }
+        let last = S.lastUpdateCheckAt
+        if last > 0 && Date().timeIntervalSince1970 - last < Double(hours * 3600) { return }
+        checkForUpdate(manual: false)
+    }
+
+    private func checkForUpdate(manual: Bool = true) {
+        if isUpdating { return }
+        if isCheckingUpdate { return }
         let current = appVersion()
         guard let url = URL(string: "https://api.github.com/repositories/\(kRepoID)/releases?per_page=100") else { return }
-        var req = URLRequest(url: url); req.timeoutInterval = 12
+        isCheckingUpdate = true
+        lastUpdateAttemptAt = Date()
+        settingsWC?.refreshUpdateUI(available: availableUpdate, checking: true, updating: false, progress: "")
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                guard let data = data,
+                self.isCheckingUpdate = false
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(code),
+                      let data = data,
                       let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
                       let rel = self.newestMacRelease(list) else {
-                    self.showInfo("Не удалось проверить обновления.\n\(err?.localizedDescription ?? "нет ответа от GitHub")")
+                    self.syncUpdateUI()
+                    if manual {
+                        self.showInfo("Не удалось проверить обновления.\n\(err?.localizedDescription ?? "нет ответа от GitHub")")
+                    }
                     return
                 }
+                S.lastUpdateCheckAt = Date().timeIntervalSince1970
                 let latest = rel.version
                 if self.versionIsNewer(latest, than: current) {
-                    let a = NSAlert()
-                    a.messageText = "Доступна версия \(latest)"
-                    a.informativeText = "Установлена \(current). Открыть страницу загрузки?"
-                    a.addButton(withTitle: "Открыть"); a.addButton(withTitle: "Позже")
-                    NSApp.activate(ignoringOtherApps: true)
-                    if a.runModal() == .alertFirstButtonReturn {
-                        NSWorkspace.shared.open(rel.page)
+                    self.availableUpdate = rel
+                    self.syncUpdateUI()
+                    if manual {
+                        let a = NSAlert()
+                        a.messageText = "Доступна версия \(latest)"
+                        if rel.zipURL != nil {
+                            a.informativeText = "Установлена \(current). Скачать и установить обновление автоматически?"
+                            a.addButton(withTitle: "Обновить"); a.addButton(withTitle: "Позже")
+                            NSApp.activate(ignoringOtherApps: true)
+                            if a.runModal() == .alertFirstButtonReturn {
+                                self.startSelfUpdate(rel)
+                            }
+                        } else {
+                            a.informativeText = "Установлена \(current). Открыть страницу загрузки?"
+                            a.addButton(withTitle: "Открыть"); a.addButton(withTitle: "Позже")
+                            NSApp.activate(ignoringOtherApps: true)
+                            if a.runModal() == .alertFirstButtonReturn {
+                                NSWorkspace.shared.open(rel.page)
+                            }
+                        }
+                    } else if S.notifiedUpdateVersion != latest {
+                        log("найдено обновление \(latest) (установлена \(current))")
+                        notifyUser("Доступно обновление HotspotKeeper \(latest)")
+                        S.notifiedUpdateVersion = latest
                     }
                 } else {
-                    self.showInfo("У тебя последняя версия (\(current)).")
+                    self.availableUpdate = nil
+                    self.syncUpdateUI()
+                    if manual {
+                        self.showInfo("У тебя последняя версия (\(current)).")
+                    }
+                }
+            }
+        }.resume()
+    }
+
+    @objc private func installAvailableUpdate() {
+        guard !isUpdating else { return }
+        guard let rel = availableUpdate else { checkForUpdate(manual: true); return }
+        startSelfUpdate(rel)
+    }
+
+    private func failUpdate(_ message: String, page: URL, stageDir: URL?) {
+        if let dir = stageDir { try? FileManager.default.removeItem(at: dir) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.isUpdating = false
+            self.updateProgressText = ""
+            self.syncUpdateUI()
+            log("ошибка обновления: \(message)")
+            let a = NSAlert()
+            a.messageText = "Не удалось обновить HotspotKeeper"
+            a.informativeText = "\(message)\n\nМожно скачать новую версию вручную на GitHub."
+            a.addButton(withTitle: "Открыть GitHub")
+            a.addButton(withTitle: "Закрыть")
+            NSApp.activate(ignoringOtherApps: true)
+            if a.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(page)
+            }
+        }
+    }
+
+    private func findExtractedApp(in dir: URL) -> URL? {
+        let direct = dir.appendingPathComponent("HotspotKeeper.app")
+        if FileManager.default.fileExists(atPath: direct.path) { return direct }
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
+        for item in items where item.lastPathComponent != "__MACOSX" {
+            if item.pathExtension == "app" { return item }
+            if let sub = try? FileManager.default.contentsOfDirectory(
+                at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]),
+               let app = sub.first(where: { $0.pathExtension == "app" }) {
+                return app
+            }
+        }
+        return nil
+    }
+
+    private func startSelfUpdate(_ rel: ReleaseInfo) {
+        guard !isUpdating else { return }
+        guard let zipURL = rel.zipURL else {
+            NSWorkspace.shared.open(rel.page)
+            return
+        }
+        let targetApp = Bundle.main.bundleURL
+        guard targetApp.pathExtension == "app" else {
+            failUpdate("Текущий запуск не из .app бандла.", page: rel.page, stageDir: nil)
+            return
+        }
+        if targetApp.path.contains("/AppTranslocation/") {
+            failUpdate("Приложение запущено из временной папки (App Translocation). Перемести HotspotKeeper.app в «Программы» и повтори.", page: rel.page, stageDir: nil)
+            return
+        }
+        let fm = FileManager.default
+        let parentDir = targetApp.deletingLastPathComponent()
+        if !fm.isWritableFile(atPath: parentDir.path) || (fm.fileExists(atPath: targetApp.path) && !fm.isWritableFile(atPath: targetApp.path)) {
+            failUpdate("Нет прав на перезапись \(targetApp.path).", page: rel.page, stageDir: nil)
+            return
+        }
+
+        isUpdating = true
+        updateProgressText = "Скачиваю \(rel.version)…"
+        syncUpdateUI()
+        log("начинаю обновление до \(rel.version) (\(zipURL.absoluteString))")
+
+        let req = URLRequest(url: zipURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        URLSession.shared.downloadTask(with: req) { [weak self] tempURL, resp, err in
+            guard let self = self else { return }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard let tempURL = tempURL, (200..<300).contains(code) else {
+                self.failUpdate(err?.localizedDescription ?? "ошибка скачивания (HTTP \(code))", page: rel.page, stageDir: nil)
+                return
+            }
+            let size = (try? fm.attributesOfItem(atPath: tempURL.path)[.size] as? Int) ?? 0
+            guard size > 10_000 else {
+                self.failUpdate("Скачанный архив повреждён или пуст.", page: rel.page, stageDir: nil)
+                return
+            }
+
+            let stageDir = fm.temporaryDirectory.appendingPathComponent("HotspotKeeperUpdate-\(UUID().uuidString)")
+            let zipPath = stageDir.appendingPathComponent("HotspotKeeper.zip")
+            do {
+                try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                try fm.moveItem(at: tempURL, to: zipPath)
+            } catch {
+                self.failUpdate("Не удалось сохранить архив: \(error.localizedDescription)", page: rel.page, stageDir: stageDir)
+                return
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.main.async {
+                    self.updateProgressText = "Распаковываю \(rel.version)…"
+                    self.syncUpdateUI()
+                }
+                let unpackDir = stageDir.appendingPathComponent("unpack")
+                try? fm.createDirectory(at: unpackDir, withIntermediateDirectories: true)
+                let unzip = shell("/usr/bin/ditto", ["-xk", zipPath.path, unpackDir.path], timeout: 30)
+                guard unzip.status == 0, let newApp = self.findExtractedApp(in: unpackDir) else {
+                    self.failUpdate("Не удалось распаковать архив обновления.", page: rel.page, stageDir: stageDir)
+                    return
+                }
+
+                let infoURL = newApp.appendingPathComponent("Contents/Info.plist")
+                let expectedBID = Bundle.main.bundleIdentifier ?? kBundleID
+                guard let dict = NSDictionary(contentsOf: infoURL),
+                      let bid = dict["CFBundleIdentifier"] as? String, bid == expectedBID,
+                      let exeName = dict["CFBundleExecutable"] as? String, !exeName.isEmpty else {
+                    self.failUpdate("Скачанный файл не похож на HotspotKeeper.", page: rel.page, stageDir: stageDir)
+                    return
+                }
+                let exePath = newApp.appendingPathComponent("Contents/MacOS/\(exeName)").path
+                guard fm.isExecutableFile(atPath: exePath) else {
+                    self.failUpdate("Исполняемый файл в обновлении повреждён.", page: rel.page, stageDir: stageDir)
+                    return
+                }
+
+                _ = shell("/usr/bin/xattr", ["-dr", "com.apple.quarantine", newApp.path], timeout: 10)
+                let verify = shell("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path], timeout: 15)
+                if verify.status != 0 {
+                    self.failUpdate("Проверка подписи обновления не прошла.", page: rel.page, stageDir: stageDir)
+                    return
+                }
+
+                let scriptPath = stageDir.appendingPathComponent("apply_update.sh").path
+                let script = """
+                #!/bin/sh
+                set -eu
+                PID="$1"
+                NEW_APP="$2"
+                TARGET="$3"
+                STAGE="$4"
+                BACKUP="${TARGET}.update-backup.$$"
+
+                i=0
+                while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 75 ]; do
+                  sleep 0.2
+                  i=$((i + 1))
+                done
+                sleep 0.3
+
+                rm -rf "$BACKUP"
+                if [ -e "$TARGET" ]; then
+                  mv "$TARGET" "$BACKUP"
+                fi
+
+                if mv "$NEW_APP" "$TARGET" 2>/dev/null || /usr/bin/ditto "$NEW_APP" "$TARGET"; then
+                  /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+                  rm -rf "$BACKUP"
+                else
+                  rm -rf "$TARGET"
+                  [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET" || true
+                  rm -rf "$STAGE"
+                  exit 1
+                fi
+
+                rm -rf "$STAGE"
+                /usr/bin/open -n "$TARGET"
+                """
+                do {
+                    try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+                    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
+                } catch {
+                    self.failUpdate("Не удалось подготовить скрипт обновления.", page: rel.page, stageDir: stageDir)
+                    return
+                }
+
+                DispatchQueue.main.async {
+                    self.updateProgressText = "Перезапуск…"
+                    self.syncUpdateUI()
+                    S.justUpdatedToVersion = rel.version
+                    S.d.synchronize()
+
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+                    p.arguments = [
+                        "-MPOSIX=setsid",
+                        "-e", "my $pid = fork(); die $! unless defined $pid; exit 0 if $pid; setsid(); exec @ARGV or die $!",
+                        "/bin/sh", scriptPath,
+                        String(ProcessInfo.processInfo.processIdentifier),
+                        newApp.path, targetApp.path, stageDir.path
+                    ]
+                    p.standardInput = FileHandle.nullDevice
+                    p.standardOutput = FileHandle.nullDevice
+                    p.standardError = FileHandle.nullDevice
+                    do {
+                        try p.run()
+                        p.waitUntilExit()
+                        guard p.terminationStatus == 0 else {
+                            S.justUpdatedToVersion = ""
+                            self.failUpdate("Не удалось запустить установщик обновления.", page: rel.page, stageDir: stageDir)
+                            return
+                        }
+                    } catch {
+                        S.justUpdatedToVersion = ""
+                        self.failUpdate("Не удалось запустить установщик: \(error.localizedDescription)", page: rel.page, stageDir: stageDir)
+                        return
+                    }
+
+                    log("перезапуск для завершения обновления до \(rel.version)")
+                    self.monitorBridge?.stopMonitoring()
+                    NSApp.terminate(nil)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { exit(0) }
                 }
             }
         }.resume()
@@ -877,15 +1221,17 @@ final class SettingsWindowController: NSWindowController {
     private let onOpenLog: () -> Void
     private let onAbout: () -> Void
     private let onCheckUpdate: () -> Void
+    private let onInstallUpdate: () -> Void
 
     init(onChange: @escaping () -> Void, onCheckPhone: @escaping () -> Void,
          onOpenLog: @escaping () -> Void, onAbout: @escaping () -> Void,
-         onCheckUpdate: @escaping () -> Void) {
+         onCheckUpdate: @escaping () -> Void, onInstallUpdate: @escaping () -> Void) {
         self.onChange = onChange
         self.onCheckPhone = onCheckPhone
         self.onOpenLog = onOpenLog
         self.onAbout = onAbout
         self.onCheckUpdate = onCheckUpdate
+        self.onInstallUpdate = onInstallUpdate
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 640),
                          styleMask: [.titled, .closable, .resizable],
                          backing: .buffered, defer: false)
@@ -908,7 +1254,8 @@ final class SettingsWindowController: NSWindowController {
         let b = NSBox(); b.boxType = .separator
         return b
     }
-    private func row(_ title: String, _ subtitle: String?, _ control: NSView) -> NSView {
+    private func row(_ title: String, _ subtitle: String?, _ control: NSView,
+                     subtitleOut: UnsafeMutablePointer<NSTextField?>? = nil) -> NSView {
         let t = NSTextField(labelWithString: title)
         t.font = .systemFont(ofSize: 13)
         let left: NSView
@@ -917,6 +1264,7 @@ final class SettingsWindowController: NSWindowController {
             s.font = .systemFont(ofSize: 11)
             s.textColor = .secondaryLabelColor
             s.lineBreakMode = .byTruncatingTail
+            subtitleOut?.pointee = s
             let v = NSStackView(views: [t, s])
             v.orientation = .vertical; v.alignment = .leading; v.spacing = 2
             left = v
@@ -949,6 +1297,10 @@ final class SettingsWindowController: NSWindowController {
     private var modePopup: NSPopUpButton!
     private var deadSecPill: StepperPill!
     private var deadSecRow: NSView!
+    private var updateBtn: NSButton!
+    private var updateSubLabel: NSTextField?
+    private var hasAvailableUpdate = false
+    private var autoUpdatePopup: NSPopUpButton!
 
     private func buildUI() {
         guard let win = window else { return }
@@ -961,11 +1313,22 @@ final class SettingsWindowController: NSWindowController {
         logBtn.bezelStyle = .rounded
         let aboutBtn = NSButton(title: "Показать…", target: self, action: #selector(aboutAction))
         aboutBtn.bezelStyle = .rounded
-        let updateBtn = NSButton(title: "Проверить", target: self, action: #selector(checkUpdateAction))
+        updateBtn = NSButton(title: "Проверить", target: self, action: #selector(updateAction))
         updateBtn.bezelStyle = .rounded
         let verLabel = NSTextField(labelWithString: appVersion())
         verLabel.font = .systemFont(ofSize: 13)
         verLabel.textColor = .secondaryLabelColor
+
+        autoUpdatePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        autoUpdatePopup.addItems(withTitles: [
+            "Выкл",
+            "Каждый час",
+            "Каждые 6 часов",
+            "Раз в день",
+        ])
+        let idx = kUpdateIntervals.firstIndex(of: S.updateCheckHours) ?? 2
+        autoUpdatePopup.selectItem(at: idx)
+        autoUpdatePopup.target = self; autoUpdatePopup.action = #selector(autoUpdateChanged(_:))
 
         targetField = NSTextField(string: S.targetDevice)
         targetField.placeholderString = "имя iPhone"
@@ -1057,7 +1420,10 @@ final class SettingsWindowController: NSWindowController {
 
         addHeader("Программа")
         addRow(row("Версия", nil, verLabel))
-        addRow(row("Обновления", "Проверить новую версию на GitHub.", updateBtn))
+        var subRef: NSTextField?
+        addRow(row("Обновления", "Проверить и установить новую версию с GitHub.", updateBtn, subtitleOut: &subRef))
+        updateSubLabel = subRef
+        addRow(row("Автопроверка обновлений", "Искать новые релизы в фоне и показывать в меню.", autoUpdatePopup))
         addRow(row("Журнал работы", "Что делал страж.", logBtn))
         addRow(row("О программе", "Как устроено.", aboutBtn))
         addRow(row("Влияние на батарею", "Что тратит хотспот.", battBtn))
@@ -1141,10 +1507,38 @@ final class SettingsWindowController: NSWindowController {
         alert.runModal()
     }
 
+    func refreshUpdateUI(available: ReleaseInfo?, checking: Bool, updating: Bool, progress: String) {
+        hasAvailableUpdate = (available != nil)
+        if updating {
+            updateSubLabel?.stringValue = progress.isEmpty ? "Устанавливаю обновление…" : progress
+            updateBtn.title = "Обновляю…"
+            updateBtn.isEnabled = false
+        } else if checking {
+            updateSubLabel?.stringValue = "Проверяю новую версию на GitHub…"
+            updateBtn.title = "Проверка…"
+            updateBtn.isEnabled = false
+        } else if let upd = available {
+            updateSubLabel?.stringValue = "Доступна версия \(upd.version) (установлена \(appVersion()))."
+            updateBtn.title = upd.zipURL != nil ? "Обновить" : "Открыть…"
+            updateBtn.isEnabled = true
+        } else {
+            updateSubLabel?.stringValue = "Проверить и установить новую версию с GitHub."
+            updateBtn.title = "Проверить"
+            updateBtn.isEnabled = true
+        }
+    }
+
     @objc private func checkPhone() { onCheckPhone() }
     @objc private func openLogAction() { onOpenLog() }
     @objc private func aboutAction() { onAbout() }
-    @objc private func checkUpdateAction() { onCheckUpdate() }
+    @objc private func updateAction() {
+        if hasAvailableUpdate { onInstallUpdate() } else { onCheckUpdate() }
+    }
+    @objc private func autoUpdateChanged(_ s: NSPopUpButton) {
+        let i = s.indexOfSelectedItem
+        S.updateCheckHours = (i >= 0 && i < kUpdateIntervals.count) ? kUpdateIntervals[i] : 6
+        onChange()
+    }
 
     // --- действия ---
     @objc private func targetChanged(_ s: NSTextField) {
