@@ -2,7 +2,9 @@ import Foundation
 import NetworkExtension
 import SwiftUI
 
-let kRepoID = 1485176552   // ID репозитория HotspotKeeper-iPad: не меняется при переименовании
+// ID общего репозитория HotspotKeeper: не меняется при переименовании.
+// Релизы для iPad в нём — с тегами ipad-v…
+let kRepoID = 1484438982
 
 // MARK: - Настройки
 
@@ -194,15 +196,19 @@ enum Updates {
     /// (последняя версия, ссылка на релиз) или ошибка.
     static func latest() async -> Result<(String, URL), Error> {
         do {
-            let url = URL(string: "https://api.github.com/repositories/\(kRepoID)/releases/latest")!
+            let url = URL(string: "https://api.github.com/repositories/\(kRepoID)/releases?per_page=100")!
             let (data, _) = try await URLSession.shared.data(from: url)
-            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            guard let rawTag = obj?["tag_name"] as? String,
-                  let page = (obj?["html_url"] as? String).flatMap({ URL(string: $0) }) else {
-                throw URLError(.badServerResponse)
+            let list = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
+            var best: (String, URL)?
+            for r in list where r["draft"] as? Bool != true && r["prerelease"] as? Bool != true {
+                guard let tag = r["tag_name"] as? String,
+                      tag.range(of: #"^ipad-v\d+(\.\d+)*$"#, options: .regularExpression) != nil,
+                      let page = (r["html_url"] as? String).flatMap({ URL(string: $0) }) else { continue }
+                let v = String(tag.dropFirst("ipad-v".count))
+                if best == nil || isNewer(v, than: best!.0) { best = (v, page) }
             }
-            let tag = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            return .success((tag, page))
+            guard let best else { throw URLError(.badServerResponse) }
+            return .success(best)
         } catch {
             return .failure(error)
         }

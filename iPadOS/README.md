@@ -29,7 +29,7 @@ iPhone и подключает к нему iPad. Версия для Mac —
 
 ## Установка
 
-В [релизах](https://github.com/shiniru02/HotspotKeeper-iPad/releases) —
+В [релизах](https://github.com/shiniru02/HotspotKeeper/releases) —
 **неподписанный** `.ipa`. Подпиши своим сертификатом разработчика (Sideloadly,
 AltStore, Xcode и т.п.). В App ID/профиле нужны возможности:
 

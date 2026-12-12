@@ -20,9 +20,9 @@
 | Папка | Платформа | Возможности | Документация | Релизы |
 | --- | --- | --- | --- | --- |
 | [**`macOS/`**](./macOS) | macOS | Menu bar утилита, keep-alive ping шлюза `172.20.10.1`, авто-пауза на других Wi-Fi и во сне | [macOS/README.md](./macOS/README.md) | [Все релизы `v3.x`](https://github.com/shiniru02/HotspotKeeper/releases) |
-| [**`iPadOS/`**](./iPadOS) | iPadOS 17+ | Подключение через `NEHotspotConfiguration`, действие для «Команд» при обрыве Wi-Fi | [iPadOS/README.md](./iPadOS/README.md) | [`ipad-v1.1` (`.ipa`)](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.1) |
+| [**`iPadOS/`**](./iPadOS) | iPadOS 17+ | Подключение через `NEHotspotConfiguration`, действие для «Команд» при обрыве Wi-Fi | [iPadOS/README.md](./iPadOS/README.md) | [`ipad-v1.2` (`.ipa`)](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.2) |
 
 ## ⚡ Быстрый старт
 
 - **Mac:** скачайте последний релиз для macOS в разделе [Releases](https://github.com/shiniru02/HotspotKeeper/releases) или соберите из [`macOS/`](./macOS).
-- **iPad:** скачайте неподписанный `.ipa` из релиза [`ipad-v1.1`](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.1) и подпишите своим сертификатом (подробности в [`iPadOS/README.md`](./iPadOS/README.md)).
+- **iPad:** скачайте неподписанный `.ipa` из релиза [`ipad-v1.2`](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.2) и подпишите своим сертификатом (подробности в [`iPadOS/README.md`](./iPadOS/README.md)).
