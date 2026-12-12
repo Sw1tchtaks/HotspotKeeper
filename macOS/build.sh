@@ -10,7 +10,7 @@ set -euo pipefail
 PROJ="$(cd "$(dirname "$0")" && pwd)"
 RES="$HOME/FilesMac/WorkVibecode/Result/HotspotKeeper"
 APP="$RES/HotspotKeeper.app"
-INSTALL="/Applications/HotspotKeeper.app"
+INSTALL="${INSTALL:-/Applications/HotspotKeeper.app}"
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
