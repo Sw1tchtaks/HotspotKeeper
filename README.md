@@ -3,9 +3,6 @@
 # HotspotKeeper
 
 **Mac и iPad сами переподключаются к раздаче с iPhone**
-
-[![Release](https://img.shields.io/github/v/release/shiniru02/HotspotKeeper?style=flat-square&label=релиз&color=2ea44f)](https://github.com/shiniru02/HotspotKeeper/releases)
-
 </div>
 
 Когда связь с хотспотом рвётся, утилита по Bluetooth будит iPhone (системный **Instant Hotspot**), получает актуальные SSID и пароль и восстанавливает подключение сама.
