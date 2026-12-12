@@ -2,27 +2,46 @@
 
 # 📡 HotspotKeeper
 
-**Автоматическое переподключение Mac и iPad к Личному хотспоту iPhone**
+**Mac и iPad сами переподключаются к Личному хотспоту iPhone — без лазания в меню Wi-Fi.**
 
-[![macOS](https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](./macOS)
-[![iPadOS](https://img.shields.io/badge/iPadOS-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](./iPadOS)
-[![Swift](https://img.shields.io/badge/Swift-F05138?style=for-the-badge&logo=swift&logoColor=white)](#)
-[![Release](https://img.shields.io/github/v/release/shiniru02/HotspotKeeper?style=for-the-badge&label=macOS%20релиз&color=2ea44f)](https://github.com/shiniru02/HotspotKeeper/releases)
+[![Release](https://img.shields.io/github/v/release/shiniru02/HotspotKeeper?style=flat-square&label=релиз&color=2ea44f)](https://github.com/shiniru02/HotspotKeeper/releases)
 
 </div>
 
----
+Когда связь с хотспотом рвётся, утилита по Bluetooth будит iPhone (системный **Instant Hotspot**), получает актуальные SSID и пароль и восстанавливает подключение сама.
 
-Обе утилиты используют системный механизм **Instant Hotspot** (`Sharing.framework` / `SFRemoteHotspotSession`): по Bluetooth LE будят Личный хотспот iPhone, получают актуальные SSID + пароль и восстанавливают соединение без ручного переключения в меню Wi-Fi.
+## Платформы
 
-## 📂 Структура репозитория
+| Платформа | Что умеет | Как подключается | Установка |
+| --- | --- | --- | --- |
+| [**macOS**](./macOS) 13+ | Иконка в строке меню, авто-переподключение при обрыве, keep-alive, отпускает раздачу во сне, гибкие настройки | Приватный `SFRemoteHotspotSession` (Bluetooth-wake) | [Releases](https://github.com/shiniru02/HotspotKeeper/releases) → `.app`, запуск правым кликом → «Открыть» |
+| [**iPadOS**](./iPadOS) 17+ | Переподключение + действие для «Команд» при обрыве | `NEHotspotConfiguration` | Неподписанный `.ipa` из релиза `ipad-v*`, подписать своим Apple ID |
 
-| Папка | Платформа | Возможности | Документация | Релизы |
-| --- | --- | --- | --- | --- |
-| [**`macOS/`**](./macOS) | macOS | Menu bar утилита, keep-alive ping шлюза `172.20.10.1`, авто-пауза на других Wi-Fi и во сне | [macOS/README.md](./macOS/README.md) | [Все релизы `v3.x`](https://github.com/shiniru02/HotspotKeeper/releases) |
-| [**`iPadOS/`**](./iPadOS) | iPadOS 17+ | Подключение через `NEHotspotConfiguration`, действие для «Команд» при обрыве Wi-Fi | [iPadOS/README.md](./iPadOS/README.md) | [`ipad-v1.2` (`.ipa`)](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.2) |
+## Требования
 
-## ⚡ Быстрый старт
+- iPhone и Mac/iPad на **одном Apple ID**
+- Bluetooth включён на обоих, на iPhone включён **Режим модема**
 
-- **Mac:** скачайте последний релиз для macOS в разделе [Releases](https://github.com/shiniru02/HotspotKeeper/releases) или соберите из [`macOS/`](./macOS).
-- **iPad:** скачайте неподписанный `.ipa` из релиза [`ipad-v1.2`](https://github.com/shiniru02/HotspotKeeper/releases/tag/ipad-v1.2) и подпишите своим сертификатом (подробности в [`iPadOS/README.md`](./iPadOS/README.md)).
+## Настройки (macOS)
+
+| Настройка | Что делает |
+| --- | --- |
+| **Режим** | Когда переподключаться: «Нет другой сети» · «Wi-Fi без интернета» · «Всегда» |
+| **Ждать знакомую Wi-Fi** | Пауза, чтобы Mac успел сам подключиться к известной сети |
+| **Keep-alive** | Пинг телефона, чтобы раздача не засыпала (надёжнее, но iPhone садится чуть быстрее) |
+| **Искать телефон в фоне** | Постоянный Bluetooth-поиск — быстрее ловит обрыв |
+| **Держать при закрытой крышке** | Не отпускать раздачу во сне (для клемшелл-режима с монитором) |
+| **Таймаут · попытки** | Параметры пробуждения по Bluetooth |
+
+Подробнее о расходе батареи — прямо в приложении: **Настройки → Влияние на батарею**.
+
+## Сборка
+
+| Платформа | Команда | Нужно |
+| --- | --- | --- |
+| macOS | `cd macOS && bash build.sh` | Command Line Tools |
+| iPadOS | `cd iPadOS && bash build.sh` | Xcode |
+
+## Важно
+
+Утилиты используют **приватный системный API** — для личного запуска на своих устройствах. Нотаризовать или выложить в App Store такое нельзя. Пароль хотспота нигде не хранится: берётся у телефона в момент подключения и живёт только в памяти.
