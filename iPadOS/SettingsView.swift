@@ -271,7 +271,7 @@ struct InfoSheetView: View {
             • iPhone и iPad с одним Apple ID или в одной семье, Bluetooth включён на обоих.
             • Установка своим сертификатом разработчика: в профиле нужны возможности **Hotspot Configuration** и **Access WiFi Information**.
 
-            Версия для Mac: github.com/Sw1tchtaks/HotspotKeeper
+            Версия для Mac: github.com/shiniru02/HotspotKeeper
             """
         }
     }

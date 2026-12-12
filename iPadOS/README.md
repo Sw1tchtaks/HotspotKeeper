@@ -2,7 +2,7 @@
 
 Возвращает iPad на Личный хотспот iPhone при обрыве: по Bluetooth будит хотспот
 iPhone и подключает к нему iPad. Версия для Mac —
-[Sw1tchtaks/HotspotKeeper](https://github.com/Sw1tchtaks/HotspotKeeper).
+[shiniru02/HotspotKeeper](https://github.com/shiniru02/HotspotKeeper).
 
 ## Как работает
 
@@ -29,7 +29,7 @@ iPhone и подключает к нему iPad. Версия для Mac —
 
 ## Установка
 
-В [релизах](https://github.com/Sw1tchtaks/HotspotKeeper-iPad/releases) —
+В [релизах](https://github.com/shiniru02/HotspotKeeper-iPad/releases) —
 **неподписанный** `.ipa`. Подпиши своим сертификатом разработчика (Sideloadly,
 AltStore, Xcode и т.п.). В App ID/профиле нужны возможности:
 
