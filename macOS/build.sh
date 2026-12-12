@@ -37,8 +37,11 @@ assemble() {   # $1 = путь к .app
 
 echo "→ Собираю .app в Result"
 assemble "$APP"
-rm -f "$RES/HotspotKeeper.zip"
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$RES/HotspotKeeper.zip"
+rm -f "$RES/HotspotKeeper.zip" "$RES/HotspotKeeper.dmg"
+mkdir -p "$BUILD/dmg"
+ditto "$APP" "$BUILD/dmg/HotspotKeeper.app"
+ln -s /Applications "$BUILD/dmg/Applications"
+hdiutil create -volname "HotspotKeeper" -srcfolder "$BUILD/dmg" -ov -format UDZO "$RES/HotspotKeeper.dmg" >/dev/null
 
 echo "→ Устанавливаю в /Applications"
 assemble "$INSTALL"

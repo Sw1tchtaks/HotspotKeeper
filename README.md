@@ -11,7 +11,7 @@
 
 | Платформа | Что умеет | Как подключается | Установка |
 | --- | --- | --- | --- |
-| [**macOS**](./macOS) 13+ | Иконка в строке меню, авто-переподключение при обрыве, keep-alive, отпускает раздачу во сне, гибкие настройки | Приватный `SFRemoteHotspotSession` (Bluetooth-wake) | [Releases](https://github.com/shiniru02/HotspotKeeper/releases) → `.app`, запуск правым кликом → «Открыть» |
+| [**macOS**](./macOS) 13+ | Иконка в строке меню, авто-переподключение при обрыве, keep-alive, отпускает раздачу во сне, гибкие настройки | Приватный `SFRemoteHotspotSession` (Bluetooth-wake) | [Releases](https://github.com/shiniru02/HotspotKeeper/releases) → `.dmg` (перетащить в «Программы») |
 | [**iPadOS**](./iPadOS) 17+ | Переподключение + действие для «Команд» при обрыве | `NEHotspotConfiguration` | Неподписанный `.ipa` из релиза `ipad-v*`, подписать своим Apple ID |
 
 ## Требования

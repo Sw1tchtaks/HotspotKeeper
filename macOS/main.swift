@@ -38,7 +38,7 @@ enum SwitchMode: Int {
 struct ReleaseInfo: Equatable {
     let version: String
     let page: URL
-    let zipURL: URL?
+    let assetURL: URL?
 }
 
 let kUpdateIntervals = [0, 1, 6, 24]
@@ -633,7 +633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             menu.addItem(upd)
         } else if let upd = availableUpdate {
-            let title = upd.zipURL != nil
+            let title = upd.assetURL != nil
                 ? "Вышло обновление \(upd.version) — Обновить"
                 : "Вышло обновление \(upd.version) — Скачать…"
             let item = NSMenuItem(title: title, action: #selector(installAvailableUpdate), keyEquivalent: "")
@@ -775,19 +775,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   tag.range(of: #"^v\d+(\.\d+)*$"#, options: .regularExpression) != nil,
                   let page = (r["html_url"] as? String).flatMap({ URL(string: $0) }) else { continue }
             let v = String(tag.dropFirst())
-            var zipURL: URL?
+            var dmgExact: URL?, dmgAny: URL?, zipExact: URL?, zipAny: URL?
             if let assets = r["assets"] as? [[String: Any]] {
                 for a in assets {
                     guard let name = a["name"] as? String,
                           let raw = a["browser_download_url"] as? String,
                           let u = URL(string: raw) else { continue }
                     let low = name.lowercased()
-                    if low == "hotspotkeeper.zip" { zipURL = u; break }
-                    if low.hasSuffix(".zip") && !low.contains("ipad") && zipURL == nil { zipURL = u }
+                    if low == "hotspotkeeper.dmg" { dmgExact = u }
+                    else if low.hasSuffix(".dmg") && !low.contains("ipad") && dmgAny == nil { dmgAny = u }
+                    else if low == "hotspotkeeper.zip" { zipExact = u }
+                    else if low.hasSuffix(".zip") && !low.contains("ipad") && zipAny == nil { zipAny = u }
                 }
             }
+            let assetURL = dmgExact ?? dmgAny ?? zipExact ?? zipAny
             if best == nil || versionIsNewer(v, than: best!.version) {
-                best = ReleaseInfo(version: v, page: page, zipURL: zipURL)
+                best = ReleaseInfo(version: v, page: page, assetURL: assetURL)
             }
         }
         return best
@@ -849,7 +852,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if manual {
                         let a = NSAlert()
                         a.messageText = "Доступна версия \(latest)"
-                        if rel.zipURL != nil {
+                        if rel.assetURL != nil {
                             a.informativeText = "Установлена \(current). Скачать и установить обновление автоматически?"
                             a.addButton(withTitle: "Обновить"); a.addButton(withTitle: "Позже")
                             NSApp.activate(ignoringOtherApps: true)
@@ -922,9 +925,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return nil
     }
 
+    private func extractUpdateApp(from assetPath: URL, in stageDir: URL) -> URL? {
+        let fm = FileManager.default
+        let unpackDir = stageDir.appendingPathComponent("unpack")
+        try? fm.createDirectory(at: unpackDir, withIntermediateDirectories: true)
+
+        if assetPath.pathExtension.lowercased() == "dmg" {
+            let mountDir = stageDir.appendingPathComponent("mount")
+            try? fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
+            let att = shell("/usr/bin/hdiutil",
+                            ["attach", assetPath.path, "-nobrowse", "-readonly", "-mountpoint", mountDir.path],
+                            timeout: 30)
+            guard att.status == 0 else { return nil }
+            defer { _ = shell("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"], timeout: 15) }
+            guard let mountedApp = findExtractedApp(in: mountDir) else { return nil }
+            let copied = unpackDir.appendingPathComponent(mountedApp.lastPathComponent)
+            let cp = shell("/usr/bin/ditto", [mountedApp.path, copied.path], timeout: 30)
+            return cp.status == 0 ? copied : nil
+        }
+
+        let unzip = shell("/usr/bin/ditto", ["-xk", assetPath.path, unpackDir.path], timeout: 30)
+        guard unzip.status == 0 else { return nil }
+        return findExtractedApp(in: unpackDir)
+    }
+
     private func startSelfUpdate(_ rel: ReleaseInfo) {
         guard !isUpdating else { return }
-        guard let zipURL = rel.zipURL else {
+        guard let assetURL = rel.assetURL else {
             NSWorkspace.shared.open(rel.page)
             return
         }
@@ -947,9 +974,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         isUpdating = true
         updateProgressText = "Скачиваю \(rel.version)…"
         syncUpdateUI()
-        log("начинаю обновление до \(rel.version) (\(zipURL.absoluteString))")
+        log("начинаю обновление до \(rel.version) (\(assetURL.absoluteString))")
 
-        let req = URLRequest(url: zipURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        let req = URLRequest(url: assetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
         URLSession.shared.downloadTask(with: req) { [weak self] tempURL, resp, err in
             guard let self = self else { return }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -959,17 +986,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let size = (try? fm.attributesOfItem(atPath: tempURL.path)[.size] as? Int) ?? 0
             guard size > 10_000 else {
-                self.failUpdate("Скачанный архив повреждён или пуст.", page: rel.page, stageDir: nil)
+                self.failUpdate("Скачанный файл обновления повреждён или пуст.", page: rel.page, stageDir: nil)
                 return
             }
 
+            let ext = assetURL.pathExtension.lowercased() == "dmg" ? "dmg" : "zip"
             let stageDir = fm.temporaryDirectory.appendingPathComponent("HotspotKeeperUpdate-\(UUID().uuidString)")
-            let zipPath = stageDir.appendingPathComponent("HotspotKeeper.zip")
+            let assetPath = stageDir.appendingPathComponent("HotspotKeeper.\(ext)")
             do {
                 try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
-                try fm.moveItem(at: tempURL, to: zipPath)
+                try fm.moveItem(at: tempURL, to: assetPath)
             } catch {
-                self.failUpdate("Не удалось сохранить архив: \(error.localizedDescription)", page: rel.page, stageDir: stageDir)
+                self.failUpdate("Не удалось сохранить обновление: \(error.localizedDescription)", page: rel.page, stageDir: stageDir)
                 return
             }
 
@@ -978,11 +1006,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.updateProgressText = "Распаковываю \(rel.version)…"
                     self.syncUpdateUI()
                 }
-                let unpackDir = stageDir.appendingPathComponent("unpack")
-                try? fm.createDirectory(at: unpackDir, withIntermediateDirectories: true)
-                let unzip = shell("/usr/bin/ditto", ["-xk", zipPath.path, unpackDir.path], timeout: 30)
-                guard unzip.status == 0, let newApp = self.findExtractedApp(in: unpackDir) else {
-                    self.failUpdate("Не удалось распаковать архив обновления.", page: rel.page, stageDir: stageDir)
+                guard let newApp = self.extractUpdateApp(from: assetPath, in: stageDir) else {
+                    self.failUpdate("Не удалось открыть образ обновления.", page: rel.page, stageDir: stageDir)
                     return
                 }
 
@@ -1519,7 +1544,7 @@ final class SettingsWindowController: NSWindowController {
             updateBtn.isEnabled = false
         } else if let upd = available {
             updateSubLabel?.stringValue = "Доступна версия \(upd.version) (установлена \(appVersion()))."
-            updateBtn.title = upd.zipURL != nil ? "Обновить" : "Открыть…"
+            updateBtn.title = upd.assetURL != nil ? "Обновить" : "Открыть…"
             updateBtn.isEnabled = true
         } else {
             updateSubLabel?.stringValue = "Проверить и установить новую версию с GitHub."
