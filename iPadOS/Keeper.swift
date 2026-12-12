@@ -2,7 +2,7 @@ import Foundation
 import NetworkExtension
 import SwiftUI
 
-let kRepo = "Sw1tchtaks/HotspotKeeper-iPad"   // для проверки обновлений
+let kRepoID = 1485176552   // ID репозитория HotspotKeeper-iPad: не меняется при переименовании
 
 // MARK: - Настройки
 
@@ -194,11 +194,14 @@ enum Updates {
     /// (последняя версия, ссылка на релиз) или ошибка.
     static func latest() async -> Result<(String, URL), Error> {
         do {
-            let url = URL(string: "https://api.github.com/repos/\(kRepo)/releases/latest")!
+            let url = URL(string: "https://api.github.com/repositories/\(kRepoID)/releases/latest")!
             let (data, _) = try await URLSession.shared.data(from: url)
             let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let tag = (obj?["tag_name"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-            let page = URL(string: obj?["html_url"] as? String ?? "https://github.com/\(kRepo)/releases/latest")!
+            guard let rawTag = obj?["tag_name"] as? String,
+                  let page = (obj?["html_url"] as? String).flatMap({ URL(string: $0) }) else {
+                throw URLError(.badServerResponse)
+            }
+            let tag = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
             return .success((tag, page))
         } catch {
             return .failure(error)

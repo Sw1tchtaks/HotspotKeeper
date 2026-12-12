@@ -16,7 +16,9 @@ let kHotspotPrefix = "172.20.10."       // подсеть Личного хот�
 let kGateway = "172.20.10.1"            // шлюз хотспота
 let kBundleID = "com.shiniru.hotspotkeeper"
 let kDefaultDevice = "ShiniruPhone"
-let kRepo = "Sw1tchtaks/HotspotKeeper"   // для проверки обновлений
+// Числовой ID репозитория HotspotKeeper: не меняется при переименовании аккаунта,
+// и занявший старый ник не сможет подсунуть своё обновление.
+let kRepoID = 1484438982
 
 let logURL: URL = {
     let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -700,30 +702,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// Самый новый релиз для Mac. В репозитории лежат и релизы для iPad
+    /// (теги ipad-v…), поэтому берём только теги вида v3.14.
+    private func newestMacRelease(_ list: [[String: Any]]) -> (version: String, page: URL)? {
+        var best: (version: String, page: URL)?
+        for r in list where r["draft"] as? Bool != true && r["prerelease"] as? Bool != true {
+            guard let tag = r["tag_name"] as? String,
+                  tag.range(of: #"^v\d+(\.\d+)*$"#, options: .regularExpression) != nil,
+                  let page = (r["html_url"] as? String).flatMap({ URL(string: $0) }) else { continue }
+            let v = String(tag.dropFirst())
+            if best == nil || versionIsNewer(v, than: best!.version) { best = (v, page) }
+        }
+        return best
+    }
+
     private func checkForUpdate() {
         let current = appVersion()
-        guard let url = URL(string: "https://api.github.com/repos/\(kRepo)/releases/latest") else { return }
+        guard let url = URL(string: "https://api.github.com/repositories/\(kRepoID)/releases?per_page=100") else { return }
         var req = URLRequest(url: url); req.timeoutInterval = 12
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 guard let data = data,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tag = obj["tag_name"] as? String else {
+                      let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                      let rel = self.newestMacRelease(list) else {
                     self.showInfo("Не удалось проверить обновления.\n\(err?.localizedDescription ?? "нет ответа от GitHub")")
                     return
                 }
-                let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                let latest = rel.version
                 if self.versionIsNewer(latest, than: current) {
                     let a = NSAlert()
                     a.messageText = "Доступна версия \(latest)"
                     a.informativeText = "Установлена \(current). Открыть страницу загрузки?"
                     a.addButton(withTitle: "Открыть"); a.addButton(withTitle: "Позже")
                     NSApp.activate(ignoringOtherApps: true)
-                    if a.runModal() == .alertFirstButtonReturn,
-                       let rel = URL(string: "https://github.com/\(kRepo)/releases/latest") {
-                        NSWorkspace.shared.open(rel)
+                    if a.runModal() == .alertFirstButtonReturn {
+                        NSWorkspace.shared.open(rel.page)
                     }
                 } else {
                     self.showInfo("У тебя последняя версия (\(current)).")

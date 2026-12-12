@@ -7,7 +7,7 @@
 # ~/Applications (чтобы запускался как обычное приложение из Spotlight/Launchpad).
 set -euo pipefail
 
-PROJ="$HOME/FilesMac/WorkVibecode/Project/HotspotKeeper"
+PROJ="$(cd "$(dirname "$0")" && pwd)"
 RES="$HOME/FilesMac/WorkVibecode/Result/HotspotKeeper"
 APP="$RES/HotspotKeeper.app"
 INSTALL="/Applications/HotspotKeeper.app"
